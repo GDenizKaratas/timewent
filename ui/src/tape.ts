@@ -2,19 +2,27 @@
 import { DICTS } from './i18n'
 import type { Category, SegmentDto } from './types'
 
-export type Tone = 'active' | 'passive' | 'glance' | 'away' | 'gap' | 'empty'
+export type Tone = 'active' | 'passive' | 'watching' | 'glance' | 'away' | 'gap' | 'screen_off' | 'asleep' | 'empty'
 export type TapeCell = { tone: Tone; category: Category | null; index: number; live: boolean }
 
 export function segmentTone(s: SegmentDto): Exclude<Tone, 'empty'> {
   switch (s.kind) {
-    case 'focus':
+    case 'focus': {
+      // the larger share decides; PLAN §24.2 watching is its own state
+      const w = s.watching_ms ?? 0
+      if (w > s.active_ms && w > s.passive_ms) return 'watching'
       return s.passive_ms > s.active_ms ? 'passive' : 'active'
+    }
     case 'glance':
       return 'glance'
     case 'away':
       return 'away'
     case 'gap':
       return 'gap'
+    case 'screen_off':
+      return 'screen_off'
+    case 'asleep':
+      return 'asleep'
   }
 }
 
@@ -65,9 +73,12 @@ export function tapeCells(
 const GLYPHS: Record<Tone, string> = {
   active: '▇',
   passive: '▅',
+  watching: '▆',
   glance: '▃',
   away: '░',
   gap: '·',
+  screen_off: '▁',
+  asleep: 'z',
   empty: ' ',
 }
 

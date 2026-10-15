@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use timewent_core::{
-    seen_sources, Config, Lang, Range, Sample, SeenSources, Segmenter, SessionMeta, SourceCount,
+    seen_sources, Config, Lang, Range, SeenSources, Segmenter, SessionMeta, SourceCount,
 };
 use timewent_probe::{Permissions, Probe};
 use timewent_store::Store;
@@ -19,11 +19,15 @@ use crate::auto::AutoCfg;
 use crate::config_file;
 use crate::dto::{Current, SessionOverview, Status, View};
 use crate::error::{Error, Result};
+use crate::export::{AutoExport, ExportStatus, Reports};
 use crate::shared::{lock, read, write, SharedConfig, SharedCounter, SharedStore};
 use crate::tracker::{Driver, OnChange, SharedAuto, SharedOpen, Tracker, TrackerThread};
-use crate::views::{build_current_from, build_status, build_view};
+use crate::views::{build_current_from, build_status, build_view_with};
 
 pub type ProbeFactory = Box<dyn Fn() -> Box<dyn Probe + Send> + Send + Sync>;
+
+/// A local calendar date: (year, month, day).
+pub type Ymd = (i32, u32, u32);
 
 /// Where "now", "today" and "is anyone here" come from; real in the app, fixed in tests.
 #[derive(Clone, Copy)]
@@ -31,6 +35,10 @@ pub struct Clock {
     pub now_ms: fn() -> i64,
     pub day_start_ms: fn(i64) -> i64,
     pub week_start_ms: fn(i64) -> i64,
+    /// `[start, end)` of the month `offset` months from now's.
+    pub month_bounds: fn(i64, i32) -> (i64, i64),
+    /// `[start of from, start of the day after to)` for inclusive local dates.
+    pub dates_bounds: fn(Ymd, Ymd) -> Option<(i64, i64)>,
     /// The cheap idle/lock read used while auto mode waits for input.
     pub input_now: fn() -> timewent_probe::InputNow,
     /// Seconds east of UTC at an instant (DST-aware) — for the report's local times.
@@ -64,6 +72,10 @@ pub struct Engine {
     make_probe: ProbeFactory,
     config_path: Option<PathBuf>,
     clock: Clock,
+    /// Every ended session's report, written to a folder if the user wants that.
+    auto_export: AutoExport,
+    /// A session a crash left open, closed at launch: exported once auto-export is set up.
+    recovered: Mutex<Option<SessionMeta>>,
 }
 
 struct Live {
@@ -88,7 +100,8 @@ impl Engine {
         make_probe: ProbeFactory,
         clock: Clock,
     ) -> Result<Self> {
-        if let Some(s) = store.close_dangling(config.poll_interval_ms)? {
+        let recovered = store.close_dangling(config.poll_interval_ms)?;
+        if let Some(s) = &recovered {
             eprintln!(
                 "timewent: closed session {} left open by a previous run",
                 s.id
@@ -110,7 +123,31 @@ impl Engine {
             make_probe,
             config_path,
             clock,
+            auto_export: AutoExport::default(),
+            recovered: Mutex::new(recovered),
         })
+    }
+
+    fn reports(&self) -> Reports {
+        Reports {
+            store: self.store.clone(),
+            config: self.config.clone(),
+            clock: self.clock,
+        }
+    }
+
+    /// Auto-export on (`Some(folder)`) or off, and the language its reports speak. The first
+    /// call also exports a session the last run left open (crash recovery).
+    pub fn set_auto_export(&self, dir: Option<PathBuf>, lang: Lang) {
+        self.auto_export.configure(dir, lang);
+        if let Some(meta) = lock(&self.recovered).take() {
+            self.auto_export
+                .session_ended(&self.reports(), &meta, false);
+        }
+    }
+
+    pub fn export_status(&self) -> ExportStatus {
+        self.auto_export.status()
     }
 
     /// Called whenever the loop itself opens or closes a session (auto mode).
@@ -130,13 +167,15 @@ impl Engine {
             self.appended.clone(),
         );
         let input = self.clock.input_now;
-        let driver = Driver::new(
+        let mut driver = Driver::new(
             tracker,
             self.open.clone(),
             self.auto.clone(),
             Box::new(input),
             lock(&self.on_change).clone(),
         );
+        let (export, reports) = (self.auto_export.clone(), self.reports());
+        driver.on_end = Arc::new(move |meta| export.session_ended(&reports, &meta, false));
         *slot = Some(TrackerThread::spawn(driver, self.clock.now_ms)?);
         Ok(())
     }
@@ -174,8 +213,15 @@ impl Engine {
     }
 
     /// Stops the loop first, then ends the session — so no sample lands after its end. In
-    /// auto mode this pauses auto until the next manual start. Not tracking → `None`.
+    /// auto mode this pauses auto until the next manual start. Not tracking → `None`. The
+    /// ended session is auto-exported in the background.
     pub fn stop(&self) -> Result<Option<SessionMeta>> {
+        self.stop_with(false)
+    }
+
+    /// [`stop`](Self::stop); `wait` = finish the auto-export before returning (quit,
+    /// update: the process is about to end).
+    pub fn stop_with(&self, wait: bool) -> Result<Option<SessionMeta>> {
         let mut driver = lock(&self.driver);
         if let Some(t) = driver.take() {
             t.stop();
@@ -190,10 +236,13 @@ impl Engine {
         *lock(&self.live) = None;
         let end = (self.clock.now_ms)().max(meta.started_at_ms);
         lock(&self.store).end_session(meta.id, end)?;
-        Ok(Some(SessionMeta {
+        let ended = SessionMeta {
             ended_at_ms: Some(end),
             ..meta
-        }))
+        };
+        self.auto_export
+            .session_ended(&self.reports(), &ended, wait);
+        Ok(Some(ended))
     }
 
     /// Turns auto mode on (`Some`) or off. Toggling clears a manual pause. Turning it off
@@ -288,8 +337,16 @@ impl Engine {
             segmenter: Segmenter::new(self.config()),
         });
         let after = l.segmenter.samples().last().map_or(i64::MIN, |s| s.ts_ms);
-        for s in lock(&self.store).samples_after(session_id, after)? {
-            l.segmenter.push(s);
+        {
+            let store = lock(&self.store);
+            for s in store.samples_after(session_id, after)? {
+                l.segmenter.push(s);
+            }
+            // Screen / power events since the session's first sample (a few per hour).
+            if let Some(first) = l.segmenter.samples().first() {
+                l.segmenter
+                    .push_events(store.events_between(first.ts_ms, i64::MAX)?);
+            }
         }
         let segments = l.segmenter.segments();
         Ok(f(&l.segmenter, &segments))
@@ -310,8 +367,10 @@ impl Engine {
             } else if let Some(hit) = cached {
                 hit
             } else {
-                let samples = lock(&self.store).samples(meta.id)?;
-                let numbers = overview_numbers(&timewent_core::segment(&samples, &config));
+                let (samples, events) = self.reports().load(&Range::Session { id: meta.id })?;
+                let numbers = overview_numbers(&timewent_core::segment_with_events(
+                    &samples, &events, &config,
+                ));
                 lock(&self.overviews).insert((meta.id, hash), numbers.clone());
                 numbers
             };
@@ -337,9 +396,9 @@ impl Engine {
     }
 
     pub fn view(&self, range: Range, lang: Lang) -> Result<View> {
-        let samples = self.samples(&range)?;
+        let (samples, events) = self.reports().load(&range)?;
         let config = self.config();
-        Ok(build_view(range, &samples, &config, lang))
+        Ok(build_view_with(range, &samples, &events, &config, lang))
     }
 
     /// Newest first.
@@ -362,52 +421,10 @@ impl Engine {
     }
 
     /// The export document as text — exactly what [`export`](Self::export) writes to a file:
-    /// `timewent.report.v3` (DESIGN §10), one item per line where it fits, final newline. Used for both
-    /// "copy as json" and the file export, so the two can never differ.
+    /// `timewent.report.v3` (DESIGN §10), one item per line where it fits, final newline. Used
+    /// for "copy as json", the file export and auto-export, so they can never differ.
     pub fn export_text(&self, range: Range, lang: Lang) -> Result<String> {
-        let now = (self.clock.now_ms)();
-        let samples = self.samples(&range)?;
-        let config = self.config();
-        let span = match &range {
-            Range::Session { id } => {
-                let meta = self.sessions(u32::MAX)?.into_iter().find(|s| s.id == *id);
-                meta.map_or((now, now), |m| {
-                    (m.started_at_ms, m.ended_at_ms.unwrap_or(now))
-                })
-            }
-            Range::All => (
-                samples.first().map_or(now, |s| s.ts_ms),
-                samples
-                    .last()
-                    .map_or(now, |s| s.ts_ms + i64::from(config.poll_interval_ms)),
-            ),
-            other => self
-                .bounds(other, now)
-                .map_or((now, now), |(from, _)| (from, now)),
-        };
-        // The sessions the range covers, so the report can tell them one by one.
-        let sessions: Vec<SessionMeta> = self
-            .sessions(u32::MAX)?
-            .into_iter()
-            .filter(|m| match &range {
-                Range::Session { id } => m.id == *id,
-                _ => m.started_at_ms < span.1 && m.ended_at_ms.is_none_or(|e| e > span.0),
-            })
-            .collect();
-        let timezone = (self.clock.timezone)();
-        let offset_at = self.clock.offset_at;
-        let report = timewent_core::report(&timewent_core::ReportInput {
-            range: &range,
-            span,
-            samples: &samples,
-            sessions: &sessions,
-            config: &config,
-            lang,
-            timezone: &timezone,
-            offset_at: &offset_at,
-            generated_at_ms: now,
-        });
-        Ok(timewent_core::json_text(&report)?)
+        self.reports().text(range, lang)
     }
 
     /// Apps and sites used in the last 30 days (DESIGN §7.3), for picking activity members.
@@ -443,27 +460,6 @@ impl Engine {
         self.config_gen.fetch_add(1, Ordering::Release);
         Ok(config)
     }
-
-    /// `[from, to)` for calendar ranges; `None` for a session.
-    fn bounds(&self, range: &Range, now: i64) -> Option<(i64, i64)> {
-        match range {
-            Range::Session { .. } => None,
-            Range::Today => Some(((self.clock.day_start_ms)(now), now + 1)),
-            Range::Week => Some(((self.clock.week_start_ms)(now), now + 1)),
-            Range::All => Some((i64::MIN, i64::MAX)),
-        }
-    }
-
-    /// The store lock is held only to load; derivation happens after it is released.
-    fn samples(&self, range: &Range) -> Result<Vec<Sample>> {
-        let bounds = self.bounds(range, (self.clock.now_ms)());
-        let store = lock(&self.store);
-        Ok(match (range, bounds) {
-            (_, Some((from, to))) => store.samples_between(from, to)?,
-            (Range::Session { id }, None) => store.samples(*id)?,
-            (_, None) => Vec::new(),
-        })
-    }
 }
 
 /// In-use time and the top row's label (pass-through segments never make a row).
@@ -474,7 +470,10 @@ fn overview_numbers(segments: &[timewent_core::Segment]) -> OverviewNumbers {
         .iter()
         .find(|r| !r.key.starts_with(timewent_core::PASSTHROUGH_KEY_PREFIX))
         .map(|r| r.label.clone());
-    (summary.active_ms + summary.passive_ms, top)
+    (
+        summary.active_ms + summary.passive_ms + summary.watching_ms,
+        top,
+    )
 }
 
 /// Any config change gives a different key, so cached overviews re-derive.
@@ -490,6 +489,7 @@ fn config_hash(config: &Config) -> u64 {
 mod tests {
     use std::time::{Duration, Instant};
 
+    use timewent_core::Sample;
     use timewent_probe::{FakeProbe, WhenExhausted};
 
     use super::*;
@@ -500,9 +500,12 @@ mod tests {
             now_ms: crate::clock::now_ms,
             day_start_ms: |now| now - 3_600_000,
             week_start_ms: |now| now - 7_200_000,
+            month_bounds: crate::clock::local_month_bounds,
+            dates_bounds: crate::clock::local_dates_bounds,
             input_now: || timewent_probe::InputNow {
                 idle_s: 1e9,
                 locked: false,
+                display_off: false,
             },
             offset_at: |_| 3 * 3600,
             timezone: || "Europe/Istanbul".into(),
@@ -622,6 +625,7 @@ mod tests {
         timewent_probe::InputNow {
             idle_s: 0.2,
             locked: false,
+            display_off: false,
         }
     }
 
@@ -1075,6 +1079,222 @@ mod tests {
         }
     }
 
+    #[test]
+    fn month_and_between_ranges_cover_their_days() {
+        let (e, a, b) = two_past_sessions();
+        let _ = (a, b);
+        let now = crate::clock::now_ms();
+        let month = e.view(Range::Month { offset: 0 }, Lang::En).expect("month");
+        let (start, _) = crate::clock::local_month_bounds(now, 0);
+        // a was two hours ago, b ten minutes ago: either may fall in last month.
+        let expected: i64 = [(now - 7_200_000, 30_000), (now - 600_000, 20_000)]
+            .iter()
+            .filter(|(t, _)| *t >= start)
+            .map(|(_, ms)| ms)
+            .sum();
+        assert_eq!(month.total_ms, expected);
+        assert_eq!(
+            e.view(Range::Month { offset: -600 }, Lang::En)
+                .expect("old")
+                .total_ms,
+            0
+        );
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let between = e
+            .view(
+                Range::Between {
+                    from: "2000-01-01".into(),
+                    to: today.clone(),
+                },
+                Lang::En,
+            )
+            .expect("between");
+        assert_eq!(between.total_ms, 50_000, "both sessions are in it");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("between.json");
+        e.export(
+            Range::Between {
+                from: "2000-01-01".into(),
+                to: today.clone(),
+            },
+            &path,
+            Lang::En,
+        )
+        .expect("export");
+        let v: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).expect("read")).expect("json");
+        assert_eq!(v["range"]["kind"], "between");
+        assert_eq!(v["range"]["from"], "2000-01-01");
+        assert!(v["days"].is_array() && v.get("sessions").is_none());
+        let m: serde_json::Value = serde_json::from_str(
+            &e.export_text(Range::Month { offset: -1 }, Lang::En)
+                .expect("month text"),
+        )
+        .expect("json");
+        assert_eq!(m["range"]["kind"], "month");
+    }
+
+    #[test]
+    fn a_bad_date_range_is_refused_with_a_message() {
+        let e = engine();
+        for (from, to) in [
+            ("2026-10-15", "2026-10-01"),
+            ("2026-02-30", "2026-03-01"),
+            ("x", "y"),
+        ] {
+            let err = e
+                .view(
+                    Range::Between {
+                        from: from.into(),
+                        to: to.into(),
+                    },
+                    Lang::En,
+                )
+                .expect_err("invalid");
+            assert!(err.to_string().starts_with("invalid range"), "{err}");
+        }
+    }
+
+    fn json_files(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .map(|d| {
+                d.filter_map(|e| e.ok())
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_manual_stop_writes_the_session_report_to_the_folder() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let folder = dir.path().join("timewent");
+        let e = engine();
+        assert_eq!(e.export_status(), ExportStatus::default());
+        e.set_auto_export(Some(folder.clone()), Lang::Tr);
+        let meta = e.start().expect("start");
+        std::thread::sleep(Duration::from_millis(300));
+        e.stop_with(true).expect("stop");
+        let files = json_files(&folder);
+        assert_eq!(files.len(), 1, "{files:?}");
+        assert!(
+            files[0].starts_with("timewent-") && files[0].ends_with(&format!("-s{}.json", meta.id)),
+            "{files:?}"
+        );
+        let st = e.export_status();
+        assert_eq!(
+            st.last_export_path.as_deref(),
+            Some(folder.join(&files[0]).display().to_string().as_str())
+        );
+        assert_eq!(st.last_export_error, None);
+        let v: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(folder.join(&files[0])).expect("read"))
+                .expect("json");
+        assert_eq!(v["range"]["kind"], "session");
+    }
+
+    #[test]
+    fn a_background_export_does_not_block_the_stop() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let e = engine();
+        e.set_auto_export(Some(dir.path().to_path_buf()), Lang::En);
+        e.start().expect("start");
+        std::thread::sleep(Duration::from_millis(300));
+        e.stop().expect("stop");
+        assert!(
+            wait_for(|| json_files(dir.path()).len() == 1),
+            "written soon after"
+        );
+    }
+
+    #[test]
+    fn auto_export_off_writes_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let e = engine();
+        e.set_auto_export(None, Lang::En);
+        e.start().expect("start");
+        e.stop_with(true).expect("stop");
+        assert!(json_files(dir.path()).is_empty());
+        assert_eq!(e.export_status(), ExportStatus::default());
+    }
+
+    #[test]
+    fn a_session_left_open_by_a_crash_is_exported_once_set_up() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut store = Store::open_in_memory().expect("store");
+        let id = store.start_session(1_791_273_600_000).expect("session");
+        store
+            .append(id, &code(1_791_273_600_000, "p", "f"))
+            .expect("append");
+        let e = engine_with(store, Config::default(), None);
+        e.set_auto_export(Some(dir.path().to_path_buf()), Lang::En);
+        assert!(
+            wait_for(|| json_files(dir.path()).len() == 1),
+            "in the background"
+        );
+        let files = json_files(dir.path());
+        assert!(files[0].ends_with(&format!("-s{id}.json")), "{files:?}");
+        e.set_auto_export(Some(dir.path().to_path_buf()), Lang::En);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(json_files(dir.path()).len(), 1, "only once");
+    }
+
+    #[test]
+    fn an_export_failure_is_kept_as_a_coded_status_never_an_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ro = dir.path().join("ro");
+        fs::create_dir(&ro).expect("mkdir");
+        fs::set_permissions(&ro, fs::Permissions::from_mode(0o555)).expect("chmod");
+        let e = engine();
+        e.set_auto_export(Some(ro.clone()), Lang::En);
+        e.start().expect("start");
+        assert!(
+            e.stop_with(true).is_ok(),
+            "stopping never fails over an export"
+        );
+        fs::set_permissions(&ro, fs::Permissions::from_mode(0o755)).expect("chmod back");
+        let st = e.export_status();
+        assert_eq!(st.last_export_path, None);
+        let err = st.last_export_error.expect("an error");
+        assert_eq!(err.code, crate::error::Code::NotWritable, "{}", err.detail);
+        let json = serde_json::to_value(e.export_status()).expect("json");
+        assert_eq!(json["last_export_error"]["code"], "not_writable");
+    }
+
+    #[test]
+    fn the_live_status_sees_screen_off_events() {
+        let mut store = Store::open_in_memory().expect("store");
+        let id = store.start_session(0).expect("session");
+        let e = engine_with(store, Config::default(), None);
+        for i in 0..10 {
+            lock(&e.store)
+                .append(id, &code(i * 1000, "p", "f"))
+                .expect("append");
+        }
+        for (ts, kind) in [
+            (10_000, timewent_core::EventKind::ScreenOff),
+            (610_000, timewent_core::EventKind::ScreenOn),
+        ] {
+            lock(&e.store)
+                .append_event(&timewent_core::Event { ts_ms: ts, kind })
+                .expect("event");
+        }
+        for i in 0..10 {
+            lock(&e.store)
+                .append(id, &code(610_000 + i * 1000, "p", "f"))
+                .expect("append");
+        }
+        let live = e.with_live(id, |_, segs| segs.to_vec()).expect("live");
+        assert!(live
+            .iter()
+            .any(|s| s.kind == timewent_core::SegmentKind::ScreenOff));
+        let v = e.view(Range::Session { id }, Lang::En).expect("view");
+        assert_eq!((v.total_ms, v.screen_off_ms), (20_000, 600_000));
+    }
+
     /// Cost of what a status poll re-derives, on a full 8-hour session in a file store:
     /// a full derivation vs the live (incremental) path for one new sample.
     /// Opt-in: `cargo test --release -p timewent-app eight_hour -- --ignored --nocapture`.
@@ -1161,6 +1381,8 @@ mod tests {
             now_ms: crate::clock::now_ms,
             day_start_ms: crate::clock::local_midnight_ms,
             week_start_ms: crate::clock::local_week_start_ms,
+            month_bounds: crate::clock::local_month_bounds,
+            dates_bounds: crate::clock::local_dates_bounds,
             input_now: timewent_probe::input_now,
             offset_at: crate::clock::local_offset_s,
             timezone: crate::clock::timezone_name,

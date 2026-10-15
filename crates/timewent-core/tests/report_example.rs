@@ -41,6 +41,7 @@ fn today(sessions: &[Vec<Sample>]) -> String {
         range: &Range::Today,
         span: (midnight, end),
         samples: &samples,
+        events: &[],
         sessions: &metas,
         config: &Config::default(),
         lang: Lang::En,

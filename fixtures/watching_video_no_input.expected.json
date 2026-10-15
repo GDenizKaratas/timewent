@@ -2,8 +2,11 @@
   "summary": {
     "total_ms": 720000,
     "active_ms": 164000,
-    "passive_ms": 556000,
+    "passive_ms": 0,
+    "watching_ms": 556000,
     "away_ms": 0,
+    "screen_off_ms": 0,
+    "asleep_ms": 0,
     "longest_focus_ms": 600000,
     "switches": 2,
     "categories": [{ "category": "media", "ms": 600000, "share": 0.8333 }, { "category": "code", "ms": 120000, "share": 0.1667 }],
@@ -32,12 +35,9 @@
     ]
   },
   "segments": [
-    { "key": "code:timewent", "kind": "focus", "start_ms": 1791273600000, "end_ms": 1791273660000, "active_ms": 60000, "passive_ms": 0, "explain": [] },
-    { "key": "web:youtube.com", "kind": "focus", "start_ms": 1791273660000, "end_ms": 1791274260000, "active_ms": 44000, "passive_ms": 556000,
-      "explain": [
-        "passive 9m16s — idle ≥ 45s, kept as reading",
-        "kept as passive 9m16s — media/meeting kept the display awake"
-      ] },
-    { "key": "code:timewent", "kind": "focus", "start_ms": 1791274260000, "end_ms": 1791274320000, "active_ms": 60000, "passive_ms": 0, "explain": [] }
+    { "key": "code:timewent", "kind": "focus", "start_ms": 1791273600000, "end_ms": 1791273660000, "active_ms": 60000, "passive_ms": 0, "watching_ms": 0, "explain": [] },
+    { "key": "web:youtube.com", "kind": "focus", "start_ms": 1791273660000, "end_ms": 1791274260000, "active_ms": 44000, "passive_ms": 0, "watching_ms": 556000,
+      "explain": ["watching 9m16s — video playing, no input needed"] },
+    { "key": "code:timewent", "kind": "focus", "start_ms": 1791274260000, "end_ms": 1791274320000, "active_ms": 60000, "passive_ms": 0, "watching_ms": 0, "explain": [] }
   ]
 }

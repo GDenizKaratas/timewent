@@ -25,6 +25,8 @@ pub struct AppState {
     prefs_path: PathBuf,
     /// Last window top-left, kept across launches (DESIGN §11.8: "starts at its last position").
     window_path: PathBuf,
+    /// When the update check last ran (DESIGN §11.6), for the opt-in weekly one.
+    update_path: PathBuf,
     pub peek: Mutex<Peek>,
     /// As last reported by the ui (`set_layout`).
     pub layout: Mutex<Layout>,
@@ -38,6 +40,7 @@ impl AppState {
         prefs: Prefs,
         prefs_path: PathBuf,
         window_path: PathBuf,
+        update_path: PathBuf,
     ) -> Self {
         Self {
             engine,
@@ -45,6 +48,7 @@ impl AppState {
             prefs: Mutex::new(prefs),
             prefs_path,
             window_path,
+            update_path,
             peek: Mutex::new(Peek::Closed),
             layout: Mutex::new(Layout::Pill),
             ax_prompted: AtomicBool::new(false),
@@ -77,6 +81,22 @@ impl AppState {
         }
     }
 
+    pub fn last_update_check_ms(&self) -> i64 {
+        std::fs::read_to_string(&self.update_path)
+            .ok()
+            .and_then(|t| serde_json::from_str::<crate::update::UpdateState>(&t).ok())
+            .map_or(0, |s| s.last_check_ms)
+    }
+
+    pub fn note_update_check(&self) {
+        let state = crate::update::UpdateState {
+            last_check_ms: crate::clock::now_ms(),
+        };
+        if let Err(e) = config_file::save(&self.update_path, &state) {
+            eprintln!("timewent: saving update check time: {e}");
+        }
+    }
+
     pub fn saved_window_pos(&self) -> Option<crate::login::WindowPos> {
         let text = std::fs::read_to_string(&self.window_path).ok()?;
         serde_json::from_str(&text).ok()
@@ -104,6 +124,11 @@ impl AppState {
     /// nothing is saved), saves, then applies to the window and the tray check item.
     pub fn set_prefs(&self, app: &AppHandle, prefs: Prefs) -> Result<Prefs> {
         prefs.validate().map_err(Error::InvalidPrefs)?;
+        // The folder must be usable before it is saved (created if missing).
+        let export_dir = match prefs.auto_export_dir.as_deref() {
+            Some(raw) => Some(crate::export::prepare_dir(raw).map_err(Error::Coded)?),
+            None => None,
+        };
         let old = self.prefs();
         if old.launch_at_login != prefs.launch_at_login {
             set_login_item(app, prefs.launch_at_login)?;
@@ -120,6 +145,7 @@ impl AppState {
             return Err(e.into());
         }
         *lock(&self.prefs) = prefs.clone();
+        self.engine.set_auto_export(export_dir, self.lang());
         self.engine.set_auto(prefs.auto())?;
         window::apply_prefs(app, &prefs, self.is_peeking());
         tray::sync(app);
@@ -141,6 +167,18 @@ impl AppState {
         Ok(self.status())
     }
 
+    /// Auto-export as the prefs say, at launch. A folder that cannot be made is kept and
+    /// reported through `export_status` on the first export.
+    pub fn apply_auto_export(&self) {
+        let dir = self.prefs().auto_export_dir.map(|raw| {
+            crate::export::prepare_dir(&raw).unwrap_or_else(|f| {
+                eprintln!("timewent: auto-save folder: {}", f.detail);
+                std::path::PathBuf::from(raw)
+            })
+        });
+        self.engine.set_auto_export(dir, self.lang());
+    }
+
     pub fn stop(&self, app: &AppHandle) -> Result<Status> {
         self.engine.stop()?;
         tray::sync(app);
@@ -149,6 +187,41 @@ impl AppState {
 
     pub fn status(&self) -> Status {
         self.engine.status(permissions())
+    }
+}
+
+/// The opt-in weekly update check (DESIGN §11.6): wakes once a day; does network only when
+/// `update_check_weekly` is on and a week has passed. A newer release is announced to the ui
+/// as the `update` event, with the `check_update` payload.
+pub fn spawn_weekly_update_check(app: &AppHandle) {
+    use tauri::{Emitter, Manager};
+    const DAY: std::time::Duration = std::time::Duration::from_secs(86_400);
+    let app = app.clone();
+    let spawned = std::thread::Builder::new()
+        .name("timewent-update-check".into())
+        .spawn(move || loop {
+            if let Some(state) = app.try_state::<AppState>() {
+                let due = crate::update::weekly_due(
+                    state.prefs().update_check_weekly,
+                    state.last_update_check_ms(),
+                    crate::clock::now_ms(),
+                );
+                if due {
+                    let result = crate::update::check(&app.package_info().version.to_string());
+                    if result.error.is_none() {
+                        state.note_update_check();
+                    }
+                    if result.newer {
+                        if let Err(e) = app.emit("update", &result) {
+                            eprintln!("timewent: update event: {e}");
+                        }
+                    }
+                }
+            }
+            std::thread::sleep(DAY);
+        });
+    if let Err(e) = spawned {
+        eprintln!("timewent: weekly update check: {e}");
     }
 }
 
@@ -240,9 +313,12 @@ mod tests {
             now_ms: crate::clock::now_ms,
             day_start_ms: |now| now - 3_600_000,
             week_start_ms: |now| now - 7_200_000,
+            month_bounds: crate::clock::local_month_bounds,
+            dates_bounds: crate::clock::local_dates_bounds,
             input_now: || timewent_probe::InputNow {
                 idle_s: 1e9,
                 locked: false,
+                display_off: false,
             },
             offset_at: |_| 3 * 3600,
             timezone: || "Europe/Istanbul".into(),
@@ -258,6 +334,7 @@ mod tests {
             },
             dir.join("timewent-test-prefs.json"),
             dir.join("timewent-test-window.json"),
+            dir.join("timewent-test-update.json"),
         )
     }
 

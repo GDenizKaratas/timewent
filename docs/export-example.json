@@ -1,6 +1,6 @@
 {
   "schema": "timewent.report.v3",
-  "about": "timewent report: where time went on this Mac, from what was on screen. in_use = active + reading (idle 45-180s or media). away = idle 180s+ or locked. where = projects (code + its research), your activities, apps, sites; top 10, rest in other_s. sessions: blocks of 60s+ in order (same name merged), shorter visits summed in short_visits; gaps between sessions were not tracked. listening = audio behind work, not in in_use. Local times, seconds.",
+  "about": "timewent report: where time went on this Mac, from what was on screen. in_use = active + reading (idle 45-180s) + watching (media or call, no input). away = idle 180s+. screen_off (off or locked, recording paused) and asleep are neither. where = projects (code + its research), your activities, apps, sites; top 10, rest in other_s. sessions: blocks of 60s+ in order (same name merged), shorter visits in short_visits. listening = audio behind work, not in in_use. Local times, seconds.",
   "range": {
     "kind": "today",
     "date": "2026-10-06",
@@ -12,7 +12,10 @@
     "in_use_s": 885,
     "active_s": 885,
     "reading_s": 0,
+    "watching_s": 0,
     "away_s": 0,
+    "screen_off_s": 0,
+    "asleep_s": 0,
     "not_tracked_s": 0,
     "longest_focus_s": 750,
     "switches": 2

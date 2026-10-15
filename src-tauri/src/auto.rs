@@ -38,7 +38,18 @@ pub enum Decision {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct AutoTrack {
     prev_ts: Option<i64>,
-    lock_since: Option<i64>,
+}
+
+/// While the screen is off or locked (no samples, DESIGN §11.7): end the session at the
+/// moment it went off once it has been off for `split_after_s`. `None` = keep waiting.
+pub fn off_split(
+    off_since_ms: i64,
+    now_ms: i64,
+    session_start_ms: i64,
+    auto: AutoCfg,
+) -> Option<i64> {
+    (now_ms - off_since_ms >= i64::from(auto.split_after_s) * 1000)
+        .then_some(off_since_ms.max(session_start_ms))
 }
 
 /// Someone is at the keyboard right now.
@@ -47,6 +58,12 @@ pub fn input_resumed(idle_s: f64, locked: bool) -> bool {
 }
 
 impl AutoTrack {
+    /// The screen came back after being off without the Mac sleeping: the hole in the samples
+    /// is explained (screen off), so it must not read as a sleep gap.
+    pub fn resume(&mut self) {
+        self.prev_ts = None;
+    }
+
     /// Called with every sample of an open session (before it is stored).
     pub fn on_sample(
         &mut self,
@@ -70,18 +87,6 @@ impl AutoTrack {
                 then,
             };
         }
-        if s.locked {
-            let since = *self.lock_since.get_or_insert(s.ts_ms);
-            if s.ts_ms - since >= split_ms {
-                *self = AutoTrack::default();
-                return Decision::Split {
-                    end_ms: since.max(session_start_ms),
-                    then: Then::Wait,
-                };
-            }
-            return Decision::Keep;
-        }
-        self.lock_since = None;
         // Media playing / a call is never away (DESIGN §4).
         let idle_ms = (s.idle.min_s() * 1000.0) as i64;
         if !s.media_active && idle_ms >= split_ms {
@@ -159,39 +164,30 @@ mod tests {
     }
 
     #[test]
-    fn a_locked_screen_splits_from_the_moment_it_locked() {
-        let mut t = AutoTrack::default();
-        let lock_at = START + 60_000;
-        let locked: Vec<Sample> = (0..=1800)
-            .map(|i| {
-                let mut s = code(lock_at + i * 1000, "p", "f");
-                s.locked = true;
-                s
-            })
-            .collect();
-        let d = run(&mut t, &locked);
-        assert!(d[..1800].iter().all(|d| *d == Decision::Keep));
+    fn a_screen_off_long_enough_splits_from_the_moment_it_went_off() {
+        let off_at = START + 60_000;
+        assert_eq!(off_split(off_at, off_at + 1_799_999, START, AUTO), None);
         assert_eq!(
-            d[1800],
-            Decision::Split {
-                end_ms: lock_at,
-                then: Then::Wait
-            }
+            off_split(off_at, off_at + 1_800_000, START, AUTO),
+            Some(off_at)
+        );
+        assert_eq!(
+            off_split(START - 5_000, START + 1_800_000, START, AUTO),
+            Some(START),
+            "never before the session start"
         );
     }
 
     #[test]
-    fn unlocking_resets_the_lock_clock() {
+    fn coming_back_from_a_short_screen_off_is_not_a_sleep_gap() {
         let mut t = AutoTrack::default();
-        // Locked at START, unlocked a second later, locked again 1799s after that.
-        let samples: Vec<Sample> = (0..=1801)
-            .map(|i| {
-                let mut s = code(START + i * 1000, "p", "f");
-                s.locked = i == 0 || i == 1801;
-                s
-            })
-            .collect();
-        assert!(run(&mut t, &samples).iter().all(|d| *d == Decision::Keep));
+        assert_eq!(run(&mut t, &[code(START, "p", "f")]), [Decision::Keep]);
+        t.resume();
+        assert_eq!(
+            run(&mut t, &[code(START + 600_000, "p", "f")]),
+            [Decision::Keep],
+            "ten minutes of screen off, no sleep: the session goes on"
+        );
     }
 
     #[test]

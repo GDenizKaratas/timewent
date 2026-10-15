@@ -9,8 +9,11 @@ import { keysList } from '../keys'
 import { confirmLayout, historyRow, nextConfirm, PAGE } from '../history'
 import { advancedLabel, CONFIG_FIELDS, fromDisplay, withPref, thresholdRows, validateAutoSplit, validateThresholds, type ThresholdField } from '../settings-model'
 import { autoHint } from '../viewmodel'
+import { autoSaveView, withAutoSave } from '../autosave'
+import { betweenRange, pickDefaults } from '../ranges'
+import { IDLE_UPDATE, nextUpdate, parseAppError, updateView, type UpdateState } from '../update'
 import { DEFAULT_PEEK, displayAccelerator, recordShortcut } from '../shortcut'
-import type { Activity, Config, Info, Prefs, SeenSources, SessionOverview } from '../types'
+import type { Activity, Config, ExportStatus, Info, Prefs, Range, SeenSources, SessionOverview, UpdateCheck } from '../types'
 import { tbtn } from './button'
 
 export type SettingsTab = 'general' | 'tracking' | 'activities' | 'history' | 'keys'
@@ -35,7 +38,14 @@ export type SettingsDeps = {
   sessionsOverview: (limit: number, offset: number) => Promise<SessionOverview[]>
   deleteSession: (id: number) => Promise<void>
   openSession: (s: SessionOverview) => void // the row itself opens that session's report
-  downloadAll: () => void
+  openRange: (r: Range) => void // PLAN §24.4: this month, last month, all, picked dates → the panel
+  exportStatus: () => Promise<ExportStatus> // PLAN §24.3
+  pickFolder: () => Promise<string | null>
+  checkUpdate: () => Promise<UpdateCheck> // PLAN §24.5
+  installUpdate: () => Promise<void>
+  openExternal: (url: string) => void
+  updateSeen: () => void // the ⚙ dot goes out once the ready line has been shown
+  now: () => number
 }
 
 const PURPOSE: Record<SettingsTab, Key> = {
@@ -59,6 +69,11 @@ export function createSettings(el: HTMLElement, deps: SettingsDeps) {
   let historyMore = false
   let confirming: number | null = null
   let delError: { id: number; msg: string } | null = null // backend rejection, shown on that row
+  let pick: { from: string; to: string } | null = null // PLAN §24.4 `Pick dates…` open
+  let exportSt: ExportStatus | null = null
+  let rememberedDir: string | null = null // the folder used last, kept when auto-save is turned off
+  let autoMsg = '' // a folder / prefs error (dim red)
+  let update: UpdateState = IDLE_UPDATE // survives closing settings; the weekly event feeds it too
 
   function open(d: SettingsData, start: SettingsTab = 'general') {
     data = d
@@ -68,6 +83,10 @@ export function createSettings(el: HTMLElement, deps: SettingsDeps) {
     showAdvanced = false
     confirming = null
     history = null
+    pick = null
+    exportSt = null
+    autoMsg = ''
+    rememberedDir = d.prefs.auto_export_dir ?? rememberedDir
     render()
   }
 
@@ -133,6 +152,7 @@ export function createSettings(el: HTMLElement, deps: SettingsDeps) {
         return activities(d)
       case 'history':
         if (!history) void loadHistory(0)
+        if (!exportSt) void loadExportStatus()
         return historyTab(d)
       case 'keys':
         return keysTab(d)
@@ -259,7 +279,66 @@ export function createSettings(el: HTMLElement, deps: SettingsDeps) {
             ),
           )
         : '',
+      updateGroup(d, setPrefs, say),
       h('div', { class: 'quit' }, tbtn(t('quit'), { title: t('quit_title'), onclick: deps.quit })),
+    )
+  }
+
+  // ── PLAN §24.5 updates ───────────────────────────────────
+  function setUpdate(next: UpdateState) {
+    update = next
+    if (tab === 'general' && !edit) render()
+  }
+  async function checkNow() {
+    setUpdate(nextUpdate(update, { type: 'check' }))
+    try {
+      setUpdate(nextUpdate(update, { type: 'checked', check: await deps.checkUpdate() }))
+    } catch (e) {
+      const error = parseAppError(e)
+      setUpdate(nextUpdate(update, { type: 'checked', check: { current: '', latest: null, newer: false, notes_url: null, error } }))
+    }
+  }
+  async function installNow() {
+    setUpdate(nextUpdate(update, { type: 'install' }))
+    try {
+      await deps.installUpdate() // on success the app relaunches
+    } catch (e) {
+      setUpdate(nextUpdate(update, { type: 'install-failed', error: parseAppError(e) }))
+    }
+  }
+  function updateGroup(d: SettingsData, setPrefs: (p: Prefs) => Promise<Prefs>, say: (text: string, err?: boolean) => void): HTMLElement {
+    const v = updateView(update, d.info.version)
+    if (v.ready) deps.updateSeen()
+    const checkBtn = tbtn(v.check.text, { title: t('check_updates_title'), onclick: () => void checkNow() })
+    checkBtn.disabled = v.check.disabled
+    const weekly = check(
+      t('check_weekly'),
+      d.prefs.update_check_weekly,
+      async (on) => (await setPrefs({ ...d.prefs, update_check_weekly: on })).update_check_weekly,
+      (e) => say(`✗ ${String(e)}`, true),
+    )
+    const resultEl = v.result ? h('div', { class: `upd-result${v.result.err ? ' err' : ''}`, title: v.result.title }, v.result.text) : ''
+    let ready: HTMLElement | string = ''
+    if (v.ready) {
+      const install = tbtn(v.ready.install.text, { kind: 'primary', title: t('install_title'), onclick: () => void installNow() })
+      install.disabled = v.ready.install.disabled
+      const url = v.ready.notesUrl
+      ready = h(
+        'div',
+        null,
+        h('div', { class: 'set-line upd-line' }, h('span', { class: 'upd-ready' }, v.ready.text), h('span', { class: 'grow' }), install),
+        resultEl, // an install failure reads right under its button
+        url ? h('div', { class: 'upd-notes' }, tbtn(t('whats_new'), { kind: 'quiet', cls: 'text link', title: url, onclick: () => deps.openExternal(url) })) : '',
+        h('div', { class: 'hint upd-caveat' }, t('update_caveat')),
+      )
+    }
+    return h(
+      'div',
+      null,
+      h('div', { class: 'comment' }, t('grp_update')),
+      h('div', { class: 'set-line upd-line' }, h('span', { class: 'dim' }, v.version), h('span', { class: 'grow' }), checkBtn),
+      v.ready ? ready : resultEl,
+      h('div', { class: 'check-line upd-weekly' }, weekly),
     )
   }
 
@@ -409,13 +488,118 @@ export function createSettings(el: HTMLElement, deps: SettingsDeps) {
     return h(
       'div',
       { class: 'set-body' },
-      h('div', { class: 'hist-head' }, tbtn(t('download_all'), { title: t('download_all_title'), onclick: deps.downloadAll })),
+      rangeRow(),
+      pick ? pickRow(pick) : '',
       history && list.length === 0 ? h('div', { class: 'comment' }, t('hist_empty')) : '',
       h('div', { class: 'hist-list' }, ...list.map(rowEl)),
       historyMore ? h('div', { class: 'more' }, tbtn(t('hist_more'), { kind: 'quiet', cls: 'text', onclick: () => void loadHistory(list.length) })) : '',
+      autoSaveGroup(d),
       h('div', { class: 'comment' }, t('data')),
       h('div', { class: 'path', title: d.info.data_path }, ...pathSegments(d.info.data_path)),
       h('div', { class: 'faint' }, `v${d.info.version}`),
+    )
+  }
+
+  // PLAN §24.4: `[This month] [Last month] [All] [Pick dates…]` — each opens the panel on that range
+  function rangeRow(): HTMLElement {
+    const open = (r: Range) => () => deps.openRange(r)
+    const pickBtn = tbtn(t('hr_pick'), {
+      kind: 'neutral',
+      cls: pick ? 'on' : '',
+      onclick: () => {
+        pick = pick ? null : (({ from, to }) => ({ from, to }))(pickDefaults(deps.now()))
+        render()
+      },
+    })
+    pickBtn.setAttribute('aria-expanded', String(!!pick))
+    return h(
+      'div',
+      { class: 'hist-ranges' },
+      tbtn(t('hr_this_month'), { title: t('hr_range_title'), onclick: open({ kind: 'month', offset: 0 }) }),
+      tbtn(t('hr_last_month'), { title: t('hr_range_title'), onclick: open({ kind: 'month', offset: -1 }) }),
+      tbtn(t('hr_all'), { title: t('hr_range_title'), onclick: open({ kind: 'all' }) }),
+      pickBtn,
+    )
+  }
+
+  function pickRow(p: { from: string; to: string }): HTMLElement {
+    const { max } = pickDefaults(deps.now())
+    const input = (value: string, label: string, set: (v: string) => void) => {
+      const el = h('input', { class: 'date', attrs: { type: 'date', value, max, 'aria-label': label, title: label, required: '' } })
+      el.addEventListener('input', () => {
+        set(el.value)
+        show.disabled = betweenRange(p.from, p.to) === null
+      })
+      return el
+    }
+    const go = () => {
+      const r = betweenRange(p.from, p.to)
+      if (r) deps.openRange(r)
+    }
+    const show = tbtn(t('hr_show'), { kind: 'primary', title: t('hr_range_title'), onclick: go })
+    show.disabled = betweenRange(p.from, p.to) === null
+    const row = h(
+      'div',
+      { class: 'hist-pick' },
+      input(p.from, t('hr_from'), (v) => (p.from = v)),
+      h('span', { class: 'faint' }, '–'),
+      input(p.to, t('hr_to'), (v) => (p.to = v)),
+      h('span', { class: 'grow' }),
+      show,
+    )
+    row.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') go()
+    })
+    return row
+  }
+
+  // PLAN §24.3 `# auto-save`: toggle · folder [Change] · last saved (dim) or the error (dim red)
+  async function loadExportStatus() {
+    try {
+      exportSt = await deps.exportStatus()
+    } catch {
+      exportSt = { last_export_path: null, last_export_error: null }
+    }
+    if (tab === 'history' && !edit) render()
+  }
+  function autoSaveGroup(d: SettingsData): HTMLElement {
+    const v = autoSaveView(d.prefs, exportSt, rememberedDir)
+    const save = async (p: Prefs) => {
+      try {
+        d.prefs = await deps.setPrefs(p)
+        rememberedDir = d.prefs.auto_export_dir ?? rememberedDir
+        autoMsg = ''
+      } catch (e) {
+        autoMsg = `✗ ${parseAppError(e).detail || String(e)}`
+      }
+      exportSt = null // re-read: the backend may have created the folder or failed to
+      render()
+    }
+    const toggle = check(t('autosave_toggle'), v.on, async (on) => {
+      await save(withAutoSave(d.prefs, on, rememberedDir))
+      return d.prefs.auto_export_dir !== null
+    }, () => {})
+    const change = tbtn(t('change'), {
+      title: t('folder_title'),
+      onclick: async () => {
+        const dir = await deps.pickFolder().catch(() => null)
+        if (dir) await save({ ...d.prefs, auto_export_dir: dir }) // picking a folder turns auto-save on
+      },
+    })
+    return h(
+      'div',
+      null,
+      h('div', { class: 'comment' }, t('grp_autosave')),
+      h('div', { class: 'check-line' }, toggle),
+      h(
+        'div',
+        { class: `set-line auto-folder${v.on ? '' : ' off'}` },
+        h('span', { class: 'dim' }, t('folder')),
+        h('span', { class: 'auto-path', title: v.folderTitle }, v.folder),
+        change,
+      ),
+      v.status ? h('div', { class: `auto-status${v.status.err ? ' err' : ''}`, title: v.status.title }, v.status.text) : '',
+      autoMsg ? h('div', { class: 'auto-status err' }, autoMsg) : '',
     )
   }
 
@@ -541,6 +725,11 @@ export function createSettings(el: HTMLElement, deps: SettingsDeps) {
     isEditing: () => edit !== null,
     showTab: (next: SettingsTab) => ((tab = next), (edit = null), render()),
     reloadHistory: () => void loadHistory(0),
+    /** PLAN §24.5 backend `update` event (weekly check found a newer version). */
+    pushUpdate: (c: UpdateCheck, visible: boolean) => {
+      update = nextUpdate(update, { type: 'checked', check: c })
+      if (visible && data && tab === 'general' && !edit) render()
+    },
   }
 }
 

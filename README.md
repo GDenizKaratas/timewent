@@ -67,7 +67,7 @@ how long you stayed focused, and when you walked away.
 | **CPU while tracking** | ~0.4% |
 | **CPU when stopped** | 0% (no background work) |
 | **Memory** | ~20 MB |
-| **Network** | none, ever |
+| **Network** | only when you check for updates |
 | **Keystrokes, screenshots, clipboard, page contents** | never read |
 
 Built with Tauri 2, Rust and vanilla TypeScript: no Electron, no framework, no telemetry.
@@ -105,11 +105,13 @@ Built with Tauri 2, Rust and vanilla TypeScript: no Electron, no framework, no t
   </tr>
   <tr>
     <td><b>Stop = receipt.</b> End a session and see where it went.</td>
-    <td><b>History.</b> Open, download or delete any past session.</td>
+    <td><b>History.</b> Any session, this month, last month, or any dates you pick: open, download or delete.</td>
   </tr>
 </table>
 
 **Your own names:** group apps and sites into an activity (`Coding = VS Code + iTerm2`).
+**Auto-save:** every session can be written as JSON to a folder you choose.
+**Updates from inside the app:** Settings → General → *Check for updates*, then one click to install.
 **English and Türkçe:** the language follows your Mac.
 
 ## Hand it to any LLM
@@ -126,10 +128,11 @@ the story in blocks, and short visits summarised instead of listed. Paste it in 
 | type, click, move, or scroll | **active** |
 | no input for 45s (reading, thinking) | **reading**, still in use |
 | no input for 3 min, or screen locked | **away**, backdated to when you left |
-| video playing or on a call | never away |
+| video playing or on a call | **watching** / **in a call**, counted as in use |
 | switch for under 3s | folded into what you were doing |
 | Spotlight, Dock, timewent itself | never an activity |
-| Mac asleep or off | not tracked |
+| screen off or locked | **screen off**: recording pauses |
+| Mac asleep | **asleep**, not counted |
 
 Raw samples are never modified. Every view is recomputed from them, so changing a threshold
 re-derives your whole history. All the rules: [docs/DESIGN.md](docs/DESIGN.md).
@@ -138,7 +141,10 @@ re-derives your whole history. All the rules: [docs/DESIGN.md](docs/DESIGN.md).
 
 timewent reads **which app is in front, its window title, and the browser tab's URL**, plus *how
 many seconds ago* you last used the keyboard or mouse. There is no keyboard hook, so it cannot
-know what you typed. Data lives only in `~/Library/Application Support/dev.timewent.app/`.
+know what you typed. Data lives only in `~/Library/Application Support/dev.timewent.app/` and
+never leaves your Mac. The only network request asks GitHub for the latest version, and it is
+sent only when you press *Check for updates* (or if you turn on the weekly check, which is off by
+default).
 
 macOS asks once for **Accessibility** (window titles) and **Automation** (browser URLs,
 Spotify/Music track names).
@@ -168,13 +174,15 @@ Accessibility*.
 **Done**
 - ✅ Automatic tracking: app, window, tab, and idle state, with no timers
 - ✅ Active / reading / away detection, backdated, with lock and sleep awareness
-- ✅ Video and meetings never counted as away
+- ✅ Watching and calls are their own state; screen off pauses recording, and says so
 - ✅ Projects from editor titles, with research (AI, docs, GitHub) credited to the project
 - ✅ Your own activities (group apps and sites under one name)
 - ✅ Kinds of time (code, ai, docs, media, comms…) and ♪ background listening
 - ✅ Every number explains itself
 - ✅ Pill + one-answer panel, peek key (`⌥⇧Space`), keyboard-first
-- ✅ Stop = receipt, history (open / download / delete)
+- ✅ Stop = receipt, history (open / download / delete), any date range
+- ✅ Auto-save every session as JSON to your folder
+- ✅ One-line install, in-app updates
 - ✅ Auto start, open at login
 - ✅ Compact, LLM-ready JSON report: copy or download
 - ✅ English and Türkçe

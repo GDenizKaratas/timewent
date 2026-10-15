@@ -16,6 +16,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The app compares its own version with the release tag to offer updates (DESIGN §11.6):
+      # a tag that is not exactly the app's version would offer an update forever, or never.
+      - name: Tag matches the app version
+        if: github.ref_type == 'tag'
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          CONF_VERSION="$(node -p "require('./src-tauri/tauri.conf.json').version")"
+          CARGO_VERSION="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)"
+          echo "tag $GITHUB_REF_NAME · tauri.conf.json $CONF_VERSION · Cargo.toml $CARGO_VERSION"
+          if [ "$TAG_VERSION" != "$CONF_VERSION" ] || [ "$TAG_VERSION" != "$CARGO_VERSION" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match the app version ($CONF_VERSION / $CARGO_VERSION)"
+            exit 1
+          fi
+
       - uses: actions/setup-node@v4
         with:
           node-version: 20

@@ -34,8 +34,8 @@ export function resolveRange(choice: RangeChoice, st: Status | null, sessions: r
 
 /** What `[copy]` copies (as json): a past session opened from history, else the session that
  *  just ended (receipt), else the range on screen. */
-export function copyTarget(s: { past: { id: number; label?: string } | null; receipt: Receipt; effective: Range }): Range {
-  if (s.past) return { kind: 'session', id: s.past.id }
+export function copyTarget(s: { past: { range: Range; label?: string } | null; receipt: Receipt; effective: Range }): Range {
+  if (s.past) return s.past.range
   if (s.receipt) return { kind: 'session', id: s.receipt.sessionId }
   return s.effective
 }

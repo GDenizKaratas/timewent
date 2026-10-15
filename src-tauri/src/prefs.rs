@@ -25,6 +25,12 @@ pub struct Prefs {
     pub language: LanguagePref,
     /// Start with the Mac, hidden as the pill (DESIGN §11.8).
     pub launch_at_login: bool,
+    /// Save every ended session's report here (DESIGN §11.5); `None` = off. `~` is the home
+    /// folder; the folder is created if missing.
+    pub auto_export_dir: Option<String>,
+    /// Look for a new release once a week (DESIGN §11.6). Off by default: no network
+    /// unless you ask.
+    pub update_check_weekly: bool,
 }
 
 impl Prefs {
@@ -43,6 +49,13 @@ impl Prefs {
                 self.auto_split_after_s
             ));
         }
+        if self
+            .auto_export_dir
+            .as_deref()
+            .is_some_and(|d| d.trim().is_empty())
+        {
+            return Err("auto_export_dir is empty (use null to turn auto-save off)".into());
+        }
         Ok(())
     }
 }
@@ -56,6 +69,8 @@ impl Default for Prefs {
             auto_split_after_s: 1800,
             language: LanguagePref::System,
             launch_at_login: true,
+            auto_export_dir: None,
+            update_check_weekly: false,
         }
     }
 }
@@ -85,7 +100,7 @@ mod tests {
             serde_json::json!({
                 "always_on_top": true, "peek_shortcut": "Alt+Shift+Space",
                                 "auto_track": false, "auto_split_after_s": 1800, "language": "system",
-                "launch_at_login": true
+                "launch_at_login": true, "auto_export_dir": null, "update_check_weekly": false
             })
         );
     }
@@ -110,6 +125,8 @@ mod tests {
             auto_split_after_s: 900,
             language: LanguagePref::Tr,
             launch_at_login: false,
+            auto_export_dir: Some("~/Documents/timewent".into()),
+            update_check_weekly: true,
         };
         config_file::save(&path, &p).expect("save");
         assert_eq!(load(&path), p);
@@ -163,6 +180,17 @@ mod tests {
             Err("auto_split_after_s (299) must be >= 300".into())
         );
         assert_eq!(Prefs::default().validate(), Ok(()));
+    }
+
+    #[test]
+    fn auto_export_and_update_checks_are_off_by_default() {
+        let p = Prefs::default();
+        assert_eq!((p.auto_export_dir, p.update_check_weekly), (None, false));
+        let blank = Prefs {
+            auto_export_dir: Some("  ".into()),
+            ..Prefs::default()
+        };
+        assert!(blank.validate().is_err());
     }
 
     #[test]

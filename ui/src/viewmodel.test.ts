@@ -19,8 +19,8 @@ import {
   moreToggle,
   pillModel,
   rangeIsLive,
-  rangeKey,
   rangeTabs,
+  timeColumnCh,
   recentActivity,
   tabRange,
   trackButton,
@@ -287,10 +287,29 @@ describe('rangeIsLive (the tape\'s last cell glows green)', () => {
   })
 })
 
+describe('month / between ranges are live only when they contain now (PLAN §24.4)', () => {
+  const st: Status = {
+    tracking: true, session_id: 9, started_at_ms: 0, elapsed_ms: 1,
+    current: { key: 'code:a', label: 'a', project: null, detail: null, category: 'code', presence: 'active', context_ms: 1, since_ms: null, watching_label: null },
+    permissions: { accessibility: true }, auto: false,
+  }
+  const now = at(15, 10, 0)
+  it('this month glows, last month does not', () => {
+    expect(rangeIsLive(st, { kind: 'month', offset: 0 }, now)).toBe(true)
+    expect(rangeIsLive(st, { kind: 'month', offset: -1 }, now)).toBe(false)
+    expect(liveKey(st, { kind: 'month', offset: 0 }, now)).toBe('code:a')
+    expect(liveKey(st, { kind: 'month', offset: -1 }, now)).toBeNull()
+    expect(liveKey(st, { kind: 'between', from: '2026-10-01', to: '2026-10-14' }, now)).toBeNull()
+  })
+  it('a month or picked range selects no footer tab', () => {
+    expect(rangeTabs({ kind: 'month', offset: 0 }, true).every((x) => !x.selected)).toBe(true)
+  })
+})
+
 describe('liveKey', () => {
   const st: Status = {
     tracking: true, session_id: 9, started_at_ms: 0, elapsed_ms: 1,
-    current: { key: 'code:a', label: 'a', project: null, detail: null, category: 'code', presence: 'active', context_ms: 1, since_ms: null },
+    current: { key: 'code:a', label: 'a', project: null, detail: null, category: 'code', presence: 'active', context_ms: 1, since_ms: null, watching_label: null },
     permissions: { accessibility: true }, auto: false,
   }
   it('is the current key when the range contains the running session', () => {
@@ -344,6 +363,26 @@ describe('recentActivity', () => {
     expect(away).toMatchObject({ what: 'away', tone: 'away' })
   })
 
+  it('PLAN §24.1: screen off and asleep are named by kind (translated), with their own tone', () => {
+    const v = view({
+      segments: [
+        seg({ start_ms: 0, end_ms: 42 * MIN, kind: 'screen_off', label: 'screen off', explain: ['screen off 42m — recording paused'] }),
+        seg({ start_ms: 42 * MIN, end_ms: 50 * MIN, kind: 'asleep', label: 'asleep' }),
+      ],
+    })
+    const [asleep, off] = recentActivity(v)
+    expect(off).toMatchObject({ what: 'Screen off', tone: 'screen_off', howLong: '42m', lines: ['# screen off 42m — recording paused'] })
+    expect(asleep).toMatchObject({ what: 'Asleep', tone: 'asleep' })
+    setLang('tr')
+    expect(recentActivity(v).map((i) => i.what)).toEqual(['Uykuda', 'Ekran kapalı'])
+    setLang('en')
+  })
+
+  it('PLAN §24.2: a watched stretch keeps its name, with the watching tone', () => {
+    const [w] = recentActivity(view({ segments: [seg({ start_ms: 0, end_ms: 6 * MIN, label: 'YouTube', active_ms: 0, watching_ms: 6 * MIN })] }))
+    expect(w).toMatchObject({ what: 'YouTube', tone: 'watching' })
+  })
+
   it('hides passthrough (pass:*) segments; indexes still point into view.segments', () => {
     const items = recentActivity(
       view({
@@ -371,7 +410,7 @@ describe('pillModel', () => {
   }
   const cur = (p: Partial<NonNullable<Status['current']>> = {}): NonNullable<Status['current']> => ({
     key: 'code:bank-agent-lab', label: 'bank-agent-lab', project: null, detail: 'risk_engine.py', category: 'code',
-    presence: 'active', context_ms: (38 * 60 + 14) * 1000, since_ms: null, ...p,
+    presence: 'active', context_ms: (38 * 60 + 14) * 1000, since_ms: null, watching_label: null, ...p,
   })
   const tracking = (c: Status['current'], ax = true): Status => ({
     ...base, tracking: true, session_id: 3, started_at_ms: 0, elapsed_ms: (3600 + 42 * 60 + 7) * 1000, current: c,
@@ -421,6 +460,31 @@ describe('pillModel', () => {
 
   it('passive keeps the context, tone amber', () => {
     expect(pillModel(tracking(cur({ presence: 'passive' })), now)).toMatchObject({ tone: 'passive', title: 'bank-agent-lab' })
+  })
+
+  describe('watching (PLAN §24.2)', () => {
+    afterEach(() => setLang('en'))
+    it('green dot; line 2 says Watching instead of the detail; context and its time stay', () => {
+      expect(pillModel(tracking(cur({ label: 'YouTube', presence: 'watching', watching_label: 'watching', detail: 'Talk' })), now)).toEqual({
+        tone: 'watching', title: 'YouTube', time: '38:14', timeTitle: 'On YouTube this session', badge: null,
+        lead: { text: 'Watching', kind: 'detail' }, total: TOTAL,
+      })
+    })
+    it('a call reads In a call', () => {
+      expect(pillModel(tracking(cur({ label: 'zoom.us', presence: 'watching', watching_label: 'call' })), now).lead?.text).toBe('In a call')
+    })
+    it('turkish: İzleniyor / Görüşmede (tr capital İ)', () => {
+      setLang('tr')
+      expect(pillModel(tracking(cur({ presence: 'watching', watching_label: 'watching' })), now).lead?.text).toBe('İzleniyor')
+      expect(pillModel(tracking(cur({ presence: 'watching', watching_label: 'call' })), now).lead?.text).toBe('Görüşmede')
+    })
+    it('missing accessibility still wins line 2', () => {
+      expect(pillModel(tracking(cur({ presence: 'watching', watching_label: 'watching' }), false), now).lead?.kind).toBe('ax')
+    })
+    it('the live row stays lit while watching', () => {
+      const st = tracking(cur({ presence: 'watching', watching_label: 'watching' }))
+      expect(liveKey(st, { kind: 'today' })).toBe('code:bank-agent-lab')
+    })
   })
 
   it('away: "away · since HH:MM" and how long; line 2 just the total', () => {
@@ -516,13 +580,6 @@ describe('trackButton', () => {
   })
 })
 
-describe('rangeKey', () => {
-  it('names each range (used in export file names)', () => {
-    expect(rangeKey({ kind: 'today' })).toBe('today')
-    expect(rangeKey({ kind: 'week' })).toBe('week')
-    expect(rangeKey({ kind: 'session', id: 12 })).toBe('session-12')
-  })
-})
 
 describe('layout ↔ mode (set_layout / peek contract)', () => {
   it('maps both ways', () => {
@@ -579,6 +636,18 @@ describe('in use', () => {
   it('explains itself in the tooltip', () => {
     expect(inUseTitle(v)).toBe('Active 58:20 + reading 13:11 · away 13:02 not counted')
   })
+  it('PLAN §24.2: watching counts in use and joins the tooltip (only when there is some)', () => {
+    const w = view({ ...v, watching_ms: 6 * MIN })
+    expect(inUseMs(w)).toBe(inUseMs(v) + 6 * MIN)
+    expect(inUseTitle(w).split('\n')[0]).toBe('Active 58:20 + reading 13:11 + watching 6:00 · away 13:02 not counted')
+    expect(inUseTitle(view({ active_ms: MIN, watching_ms: MIN }))).toBe('Active 1:00 + reading 0:00 + watching 1:00')
+    setLang('tr')
+    expect(inUseTitle(view({ active_ms: MIN, watching_ms: MIN }))).toBe('Aktif 1:00 + okuma 0:00 + izleme 1:00')
+    setLang('en')
+  })
+  it('PLAN §24.1: screen off and asleep never count in use', () => {
+    expect(inUseMs(view({ active_ms: MIN, screen_off_ms: 9 * MIN, asleep_ms: 9 * MIN }))).toBe(MIN)
+  })
   it('drops the away clause when there was none', () => {
     expect(inUseTitle(view({ active_ms: 60_000, passive_ms: 0 }))).toBe('Active 1:00 + reading 0:00')
   })
@@ -628,5 +697,14 @@ describe('panel notices', () => {
     expect(justEnded(idle, ended, { kind: 'today' }, now)).toBe(false)
     expect(justEnded(idle, [{ ...ended[0]!, ended_at_ms: null }], { kind: 'session', id: 9 }, now)).toBe(false)
     expect(justEnded(idle, ended, { kind: 'session', id: 9 }, now + 20 * MIN)).toBe(false)
+  })
+})
+
+describe('timeColumnCh (rows share one time column, so meters stay aligned)', () => {
+  it('7ch for session-sized times; wider when a month or all needs it', () => {
+    expect(timeColumnCh([{ time: '1:14:03' }, { time: '7:00' }])).toBe(7)
+    expect(timeColumnCh([{ time: '13:31:00' }, { time: '52:20' }])).toBe(8)
+    expect(timeColumnCh([{ time: '213:31:00' }])).toBe(9)
+    expect(timeColumnCh([])).toBe(7)
   })
 })

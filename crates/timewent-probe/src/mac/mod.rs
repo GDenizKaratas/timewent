@@ -134,9 +134,13 @@ impl Probe for MacProbe {
 }
 
 pub(crate) fn input_now() -> crate::InputNow {
-    autoreleasepool(|_| crate::InputNow {
-        idle_s: cg::idle().min_s(),
-        locked: cg::session_locked(),
+    autoreleasepool(|_| {
+        let front = workspace::frontmost().and_then(|f| f.bundle_id);
+        crate::InputNow {
+            idle_s: cg::idle().min_s(),
+            locked: is_locked(cg::session_locked(), front.as_deref().unwrap_or("")),
+            display_off: cg::main_display_asleep(),
+        }
     })
 }
 

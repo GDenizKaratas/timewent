@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use rusqlite::{params, Connection, OptionalExtension, Row};
-use timewent_core::{Audio, Idle, Sample, SessionMeta};
+use timewent_core::{Audio, Event, EventKind, Idle, Sample, SessionMeta};
 
 use crate::error::{Error, Result};
 use crate::idle_ms::{ms_to_secs, secs_to_ms};
@@ -211,6 +211,34 @@ impl Store {
         Ok(id)
     }
 
+    /// Records a screen / power transition. The same event twice is stored once.
+    pub fn append_event(&mut self, event: &Event) -> Result<()> {
+        self.conn
+            .prepare_cached("INSERT OR IGNORE INTO events (ts_ms, kind) VALUES (?1, ?2)")?
+            .execute(params![event.ts_ms, event.kind.as_str()])?;
+        Ok(())
+    }
+
+    /// Events with `from_ms <= ts_ms < to_ms`, oldest first. Unknown kinds (from a newer
+    /// build) are skipped.
+    pub fn events_between(&self, from_ms: i64, to_ms: i64) -> Result<Vec<Event>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT ts_ms, kind FROM events WHERE ts_ms >= ?1 AND ts_ms < ?2
+             ORDER BY ts_ms, kind",
+        )?;
+        let rows = stmt.query_map(params![from_ms, to_ms], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (ts_ms, kind) = row?;
+            if let Some(kind) = EventKind::parse(&kind) {
+                out.push(Event { ts_ms, kind });
+            }
+        }
+        Ok(out)
+    }
+
     /// Samples of one session, oldest first. Unknown session → empty.
     pub fn samples(&self, session_id: SessionId) -> Result<Vec<Sample>> {
         let sql = format!("SELECT {SAMPLE_COLUMNS} WHERE s.session_id = ?1 ORDER BY s.ts_ms");
@@ -292,6 +320,11 @@ impl Store {
         }
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM samples WHERE session_id = ?1", params![id])?;
+        // The screen / power events inside it describe only that session's time.
+        tx.execute(
+            "DELETE FROM events WHERE ts_ms >= ?1 AND ts_ms <= ?2",
+            params![meta.started_at_ms, meta.ended_at_ms],
+        )?;
         tx.execute("DELETE FROM sessions WHERE id = ?1", params![id])?;
         tx.execute(
             "DELETE FROM contexts WHERE id NOT IN (SELECT context_id FROM samples)",

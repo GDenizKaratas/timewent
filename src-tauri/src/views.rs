@@ -2,8 +2,9 @@
 //! no clock, no locks, so every view the ui shows is unit-tested here.
 
 use timewent_core::{
-    activity_member, classify_presence, derive_context, explain, one_liner, segment, summarize,
-    Config, Lang, Presence, Range, Sample, Segment, SegmentKind, SessionMeta, ACTIVITY_KEY_PREFIX,
+    activity_member, classify_presence, derive_context, explain, one_liner, segment,
+    segment_with_events, summarize, watching_label, Config, Event, Lang, Presence, Range, Sample,
+    Segment, SessionMeta, ACTIVITY_KEY_PREFIX,
 };
 use timewent_probe::Permissions;
 
@@ -59,7 +60,7 @@ pub fn build_current_from(
     let ts = samples[ctx_at].ts_ms;
     let host = segments
         .iter()
-        .find(|s| s.kind != SegmentKind::Gap && s.start_ms <= ts && ts < s.end_ms)
+        .find(|s| !s.kind.is_offline() && s.start_ms <= ts && ts < s.end_ms)
         .filter(|s| s.key == group_key);
     let key = host.map_or_else(|| group_key.clone(), Segment::row_key);
     let (label, detail, project) = match member {
@@ -84,6 +85,7 @@ pub fn build_current_from(
         detail,
         category: ctx.category,
         presence: now,
+        watching_label: watching_label(now, ctx.category),
         context_ms,
         since_ms,
         project,
@@ -126,7 +128,18 @@ pub fn build_status(
 }
 
 pub fn build_view(range: Range, samples: &[Sample], config: &Config, lang: Lang) -> View {
-    let segments = segment(samples, config);
+    build_view_with(range, samples, &[], config, lang)
+}
+
+/// [`build_view`] with the range's screen / power events (DESIGN §6.1).
+pub fn build_view_with(
+    range: Range,
+    samples: &[Sample],
+    events: &[Event],
+    config: &Config,
+    lang: Lang,
+) -> View {
+    let segments = segment_with_events(samples, events, config);
     let summary = summarize(&segments);
     let one_liner = one_liner(&summary, lang);
     View {
@@ -134,7 +147,10 @@ pub fn build_view(range: Range, samples: &[Sample], config: &Config, lang: Lang)
         total_ms: summary.total_ms,
         active_ms: summary.active_ms,
         passive_ms: summary.passive_ms,
+        watching_ms: summary.watching_ms,
         away_ms: summary.away_ms,
+        screen_off_ms: summary.screen_off_ms,
+        asleep_ms: summary.asleep_ms,
         longest_focus_ms: summary.longest_focus_ms,
         switches: summary.switches,
         categories: summary.categories,
@@ -156,6 +172,7 @@ pub fn segment_dto(seg: &Segment, lang: Lang) -> SegmentDto {
         kind: seg.kind,
         active_ms: seg.active_ms,
         passive_ms: seg.passive_ms,
+        watching_ms: seg.watching_ms,
         details: seg.details.clone(),
         interruptions: seg
             .interruptions
@@ -174,7 +191,7 @@ pub fn segment_dto(seg: &Segment, lang: Lang) -> SegmentDto {
 mod tests {
     use super::*;
     use crate::testkit::{code, idle, me, run, web};
-    use timewent_core::{Category, SegmentKind};
+    use timewent_core::{Category, SegmentKind, WatchingLabel};
 
     const T0: i64 = 1_700_000_000_000;
 
@@ -284,7 +301,7 @@ mod tests {
             serde_json::json!({
                 "tracking": true, "session_id": 3, "started_at_ms": T0, "elapsed_ms": 20_000,
                 "current": {"key": "code:proj", "label": "proj", "detail": "lib.rs",
-                            "category": "code", "presence": "active",
+                            "category": "code", "presence": "active", "watching_label": null,
                             "context_ms": 20_000, "since_ms": null, "project": "proj"},
                 "permissions": {"accessibility": true}, "auto": false
             })
@@ -526,7 +543,7 @@ mod tests {
     }
 
     #[test]
-    fn watching_media_is_passive_not_away() {
+    fn watching_media_is_watching_not_away() {
         let mut s = coding(T0, 10);
         s.extend(run(T0 + 10_000, 300, |t| {
             let mut w = web(t, "https://www.youtube.com/watch?v=x", "cats");
@@ -536,10 +553,39 @@ mod tests {
         }));
         let c = build_current(&s, &cfg()).expect("current");
         assert_eq!(
-            (c.label.as_str(), c.presence),
-            ("YouTube", Presence::Passive)
+            (c.label.as_str(), c.presence, c.watching_label),
+            ("YouTube", Presence::Watching, Some(WatchingLabel::Watching))
         );
         assert_eq!(c.since_ms, Some(T0 + 45_000));
+        let json = serde_json::to_value(&c).expect("json");
+        assert_eq!(json["presence"], "watching");
+        assert_eq!(json["watching_label"], "watching");
+        let v = build_view(Range::Today, &s, &cfg(), Lang::En);
+        assert_eq!((v.watching_ms, v.passive_ms, v.away_ms), (265_000, 0, 0));
+        assert_eq!(v.total_ms, 310_000, "watching is in use");
+        assert_eq!(v.segments[1].watching_ms, 265_000);
+    }
+
+    #[test]
+    fn a_call_in_a_comms_app_is_labelled_call() {
+        let s = run(T0, 120, |t| {
+            let mut z = code(t, "x", "y");
+            z.app_name = "zoom.us".into();
+            z.bundle_id = "us.zoom.xos".into();
+            z.window_title = Some("Zoom Meeting".into());
+            z.idle = crate::testkit::idle_all(((t - T0) / 1000) as f64);
+            z.media_active = true;
+            z
+        });
+        let mut config = cfg();
+        config
+            .app_categories
+            .insert("us.zoom.xos".into(), Category::Comms);
+        let c = build_current(&s, &config).expect("current");
+        assert_eq!(
+            (c.presence, c.watching_label),
+            (Presence::Watching, Some(WatchingLabel::Call))
+        );
     }
 
     #[test]
@@ -686,6 +732,7 @@ mod tests {
             keys,
             [
                 "active_ms",
+                "asleep_ms",
                 "away_ms",
                 "categories",
                 "listening",
@@ -695,9 +742,11 @@ mod tests {
                 "passive_ms",
                 "range",
                 "rows",
+                "screen_off_ms",
                 "segments",
                 "switches",
-                "total_ms"
+                "total_ms",
+                "watching_ms"
             ]
         );
         assert_eq!(
@@ -706,6 +755,7 @@ mod tests {
         );
         assert_eq!(json["rows"][1]["category"], "ai");
         assert_eq!(json["segments"][0]["kind"], "focus");
+        assert_eq!(json["segments"][0]["watching_ms"], 0);
     }
 
     #[test]

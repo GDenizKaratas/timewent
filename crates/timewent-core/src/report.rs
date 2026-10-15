@@ -11,11 +11,12 @@ use serde::{Serialize, Serializer};
 
 use crate::activity::ACTIVITY_KEY_PREFIX;
 use crate::config::Config;
+use crate::events::Event;
 use crate::explain::line;
 use crate::lang::Lang;
 use crate::range::{Range, SessionMeta};
 use crate::sample::Sample;
-use crate::segment::{segment, Evidence, Segment, SegmentKind, PASSTHROUGH_KEY_PREFIX};
+use crate::segment::{segment_with_events, Evidence, Segment, SegmentKind, PASSTHROUGH_KEY_PREFIX};
 use crate::summary::{summarize, RowKind, Summary};
 
 pub const REPORT_SCHEMA: &str = "timewent.report.v3";
@@ -33,6 +34,9 @@ pub struct ReportInput<'a> {
     pub span: (i64, i64),
     /// The range's samples, oldest first.
     pub samples: &'a [Sample],
+    /// Screen / power events of the same span (any order): they turn holes into
+    /// `screen_off` / `asleep` time.
+    pub events: &'a [Event],
     /// Sessions overlapping the range (any order); an open one has no end.
     pub sessions: &'a [SessionMeta],
     pub config: &'a Config,
@@ -82,7 +86,10 @@ pub struct Totals {
     pub in_use_s: i64,
     pub active_s: i64,
     pub reading_s: i64,
+    pub watching_s: i64,
     pub away_s: i64,
+    pub screen_off_s: i64,
+    pub asleep_s: i64,
     pub not_tracked_s: i64,
     pub longest_focus_s: i64,
     pub switches: u32,
@@ -189,7 +196,7 @@ fn share2(x: f64) -> f64 {
 
 pub fn report(input: &ReportInput) -> Report {
     let config = input.config;
-    let segments = segment(input.samples, config);
+    let segments = segment_with_events(input.samples, input.events, config);
     let summary = summarize(&segments);
     let offset = |ms: i64| (input.offset_at)(ms);
     let not_tracked_ms: i64 = segments
@@ -197,16 +204,13 @@ pub fn report(input: &ReportInput) -> Report {
         .filter(|s| s.kind == SegmentKind::Gap)
         .map(|s| s.ms())
         .sum();
-    let multi_day = matches!(input.range, Range::Week | Range::All);
+    let multi_day = input.range.is_multi_day();
 
     let (from, to) = input.span;
+    // The span's end is exclusive: a past month ends at the next month's first instant.
+    let last = (to - 1).max(from);
     let range = RangeOut {
-        kind: match input.range {
-            Range::Session { .. } => "session",
-            Range::Today => "today",
-            Range::Week => "week",
-            Range::All => "all",
-        },
+        kind: input.range.kind(),
         date: (!multi_day).then(|| local_date(from, offset(from))),
         from: if multi_day {
             local_date(from, offset(from))
@@ -214,7 +218,7 @@ pub fn report(input: &ReportInput) -> Report {
             local_time(from, offset(from))
         },
         to: if multi_day {
-            local_date(to, offset(to))
+            local_date(last, offset(last))
         } else {
             local_time(to, offset(to))
         },
@@ -239,17 +243,20 @@ pub fn report(input: &ReportInput) -> Report {
             (Some(kept), folded)
         }
     };
-    let days = multi_day.then(|| days(input.samples, config, &offset));
+    let days = multi_day.then(|| days(input.samples, input.events, config, &offset));
 
     Report {
         schema: REPORT_SCHEMA,
         about: about(config),
         range,
         totals: Totals {
-            in_use_s: secs(summary.active_ms + summary.passive_ms),
+            in_use_s: secs(in_use_ms(&summary)),
             active_s: secs(summary.active_ms),
             reading_s: secs(summary.passive_ms),
+            watching_s: secs(summary.watching_ms),
             away_s: secs(summary.away_ms),
+            screen_off_s: secs(summary.screen_off_ms),
+            asleep_s: secs(summary.asleep_ms),
             not_tracked_s: secs(not_tracked_ms),
             longest_focus_s: secs(summary.longest_focus_ms),
             switches: summary.switches,
@@ -279,15 +286,20 @@ pub fn report(input: &ReportInput) -> Report {
     }
 }
 
-/// ≤ 450 characters: the terms a reader needs, nothing else.
+fn in_use_ms(s: &Summary) -> i64 {
+    s.active_ms + s.passive_ms + s.watching_ms
+}
+
+/// ≤ 520 characters: the terms a reader needs, nothing else.
 fn about(c: &Config) -> String {
     format!(
         "timewent report: where time went on this Mac, from what was on screen. in_use = \
-         active + reading (idle {p}-{a}s or media). away = idle {a}s+ or locked. where = \
+         active + reading (idle {p}-{a}s) + watching (media or call, no input). away = idle \
+         {a}s+. screen_off (off or locked, recording paused) and asleep are neither. where = \
          projects (code + its research), your activities, apps, sites; top {WHERE_TOP}, rest in \
          other_s. sessions: blocks of {BLOCK_MIN_S}s+ in order (same name merged), shorter \
-         visits summed in short_visits; gaps between sessions were not tracked. listening = \
-         audio behind work, not in in_use. Local times, seconds.",
+         visits in short_visits. listening = audio behind work, not in in_use. Local times, \
+         seconds.",
         p = c.passive_after_s,
         a = c.away_after_s,
     )
@@ -347,7 +359,7 @@ fn meaningful(e: &Evidence) -> bool {
         Evidence::SupportFor { .. }
             | Evidence::ProjectMatch { .. }
             | Evidence::UserActivity { .. }
-            | Evidence::MediaPassive { .. }
+            | Evidence::Watching { .. }
             | Evidence::PassthroughNotCredited { .. }
     )
 }
@@ -372,13 +384,13 @@ fn sessions(input: &ReportInput, offset: &dyn Fn(i64) -> i32) -> Vec<SessionOut>
             if samples.is_empty() && to <= from {
                 return None;
             }
-            let segs = segment(&samples, input.config);
+            let segs = segment_with_events(&samples, input.events, input.config);
             let summary = summarize(&segs);
             let (blocks, short_visits) = blocks(&segs, input, offset);
             Some(SessionOut {
                 from: local_time(from, offset(from)),
                 to: local_time(to, offset(to)),
-                in_use_s: secs(summary.active_ms + summary.passive_ms),
+                in_use_s: secs(in_use_ms(&summary)),
                 blocks,
                 short_visits,
             })
@@ -410,6 +422,10 @@ fn blocks(
     for s in segs {
         let block_kind = match s.kind {
             SegmentKind::Gap => continue,
+            SegmentKind::ScreenOff if s.ms() >= block_ms => Some("screen_off"),
+            SegmentKind::Asleep if s.ms() >= block_ms => Some("asleep"),
+            // Short offline time: in the totals, not a visit.
+            SegmentKind::ScreenOff | SegmentKind::Asleep => continue,
             SegmentKind::Away if s.ms() >= away_ms => Some("away"),
             SegmentKind::Away => continue, // short away: in totals.away_s, not a visit
             _ if s.key.starts_with(PASSTHROUGH_KEY_PREFIX) && s.ms() >= block_ms => Some("focus"),
@@ -483,7 +499,12 @@ fn blocks(
 }
 
 /// Per local date with tracked time, oldest first: in-use and the top three rows that day.
-fn days(samples: &[Sample], config: &Config, offset: &dyn Fn(i64) -> i32) -> Vec<Day> {
+fn days(
+    samples: &[Sample],
+    events: &[Event],
+    config: &Config,
+    offset: &dyn Fn(i64) -> i32,
+) -> Vec<Day> {
     let mut by_date: BTreeMap<String, Vec<Sample>> = BTreeMap::new();
     for s in samples {
         by_date
@@ -494,8 +515,8 @@ fn days(samples: &[Sample], config: &Config, offset: &dyn Fn(i64) -> i32) -> Vec
     by_date
         .into_iter()
         .filter_map(|(date, day)| {
-            let summary = summarize(&segment(&day, config));
-            let in_use_s = secs(summary.active_ms + summary.passive_ms);
+            let summary = summarize(&segment_with_events(&day, events, config));
+            let in_use_s = secs(in_use_ms(&summary));
             (in_use_s > 0).then(|| Day {
                 date,
                 in_use_s,
@@ -609,6 +630,7 @@ mod tests {
             range,
             span: (samples.first().map_or(T0, |s| s.ts_ms), end),
             samples,
+            events: &[],
             sessions,
             config,
             lang,
@@ -977,7 +999,7 @@ mod tests {
 
     #[test]
     fn about_stays_short() {
-        assert!(about(&Config::default()).chars().count() <= 450);
+        assert!(about(&Config::default()).chars().count() <= 520);
     }
 
     #[test]
@@ -992,6 +1014,141 @@ mod tests {
         let days = r.days.expect("days");
         let got: Vec<(&str, i64)> = days.iter().map(|d| (d.date.as_str(), d.in_use_s)).collect();
         assert_eq!(got, [("2026-10-06", 60), ("2026-10-07", 30)]);
+    }
+
+    fn with_events(
+        range: &Range,
+        samples: &[Sample],
+        events: &[Event],
+        span: (i64, i64),
+    ) -> Report {
+        let off = |_: i64| ISTANBUL;
+        report(&ReportInput {
+            range,
+            span,
+            samples,
+            events,
+            sessions: &one_session(samples),
+            config: &Config::default(),
+            lang: Lang::En,
+            timezone: "Europe/Istanbul",
+            offset_at: &off,
+            generated_at_ms: span.1 + 60_000,
+        })
+    }
+
+    #[test]
+    fn screen_off_and_asleep_are_totals_and_blocks_never_in_use_or_away() {
+        use crate::events::EventKind::*;
+        let samples = at(&[
+            (Some(code("p")), 120),
+            (None, 3_600),
+            (Some(code("p")), 120),
+        ]);
+        let ev = |s: i64, kind| Event {
+            ts_ms: T0 + s * 1000,
+            kind,
+        };
+        let events = [
+            ev(120, ScreenOff),
+            ev(180, Sleep),
+            ev(3_700, Wake),
+            ev(3_720, ScreenOn),
+        ];
+        let span = (T0, T0 + 3_840_000);
+        let r = with_events(&Range::Session { id: 1 }, &samples, &events, span);
+        assert_eq!(
+            (
+                r.totals.in_use_s,
+                r.totals.away_s,
+                r.totals.screen_off_s,
+                r.totals.asleep_s,
+                r.totals.not_tracked_s
+            ),
+            (240, 0, 80, 3_520, 0)
+        );
+        let s = &r.sessions.as_ref().expect("sessions")[0];
+        let blocks: Vec<(&str, &str, i64)> = s
+            .blocks
+            .iter()
+            .map(|b| (b.name.as_str(), b.kind, b.seconds))
+            .collect();
+        assert_eq!(
+            blocks,
+            [
+                ("p", "focus", 120),
+                ("screen off", "screen_off", 60),
+                ("asleep", "asleep", 3_520),
+                ("p", "focus", 120)
+            ],
+            "the 20s of screen off after waking is under a minute: totals only"
+        );
+        assert_eq!(s.in_use_s, 240);
+        let json = serde_json::to_value(&r).expect("json");
+        assert_eq!(json["totals"]["screen_off_s"], 80);
+        assert_eq!(json["totals"]["asleep_s"], 3_520);
+    }
+
+    #[test]
+    fn watching_is_in_use_with_its_own_total_and_why() {
+        let video = Sample {
+            media_active: true,
+            idle: crate::sample::Idle {
+                keyboard_s: 300.0,
+                mouse_s: 300.0,
+                click_s: 300.0,
+                scroll_s: 300.0,
+            },
+            ..youtube()
+        };
+        let samples = at(&[(Some(code("p")), 60), (Some(video), 120)]);
+        let r = build(
+            &Range::Session { id: 1 },
+            &samples,
+            &one_session(&samples),
+            &Config::default(),
+            Lang::Tr,
+        );
+        assert_eq!(
+            (
+                r.totals.in_use_s,
+                r.totals.watching_s,
+                r.totals.reading_s,
+                r.totals.away_s
+            ),
+            (180, 120, 0, 0)
+        );
+        let b = &r.sessions.expect("sessions")[0].blocks[1];
+        assert_eq!(
+            b.why.as_deref(),
+            Some(&["izleniyor 2dk — video oynuyor, giriş gerekmez".to_string()][..])
+        );
+    }
+
+    #[test]
+    fn a_past_month_lists_days_and_ends_on_its_last_date() {
+        let samples = at(&[(Some(code("p")), 60)]);
+        // October 2026 in Istanbul: Oct 1 00:00 +03:00 → Nov 1 00:00 +03:00.
+        let span = (1_790_802_000_000, 1_793_480_400_000);
+        let r = with_events(&Range::Month { offset: -1 }, &samples, &[], span);
+        assert_eq!(
+            (r.range.kind, r.range.from.as_str(), r.range.to.as_str()),
+            ("month", "2026-10-01", "2026-10-31")
+        );
+        assert!(r.sessions.is_none() && r.days.is_some());
+        let r = with_events(
+            &Range::Between {
+                from: "2026-10-01".into(),
+                to: "2026-10-06".into(),
+            },
+            &samples,
+            &[],
+            (1_790_802_000_000, 1_791_320_400_000),
+        );
+        assert_eq!(
+            (r.range.kind, r.range.from.as_str(), r.range.to.as_str()),
+            ("between", "2026-10-01", "2026-10-06")
+        );
     }
 
     #[test]

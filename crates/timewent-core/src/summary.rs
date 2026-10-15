@@ -10,11 +10,21 @@ use crate::segment::{sorted_details, DetailTime, Segment, SegmentKind, PASSTHROU
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Summary {
-    /// Everything except gaps. Always `active_ms + passive_ms + away_ms`.
+    /// In use plus away: everything except gaps, screen-off and asleep time. Always
+    /// `active_ms + passive_ms + watching_ms + away_ms`.
     pub total_ms: i64,
     pub active_ms: i64,
     pub passive_ms: i64,
+    /// Media or a call with no input (DESIGN §4). In use, like active and reading.
+    #[serde(default)]
+    pub watching_ms: i64,
     pub away_ms: i64,
+    /// Screen off or locked: recording paused. Neither in use nor away.
+    #[serde(default)]
+    pub screen_off_ms: i64,
+    /// The Mac was asleep. Neither in use nor away.
+    #[serde(default)]
+    pub asleep_ms: i64,
     /// Per key over focus + glance segments, sorted by `ms` desc then `key` asc. Hostless
     /// passthrough segments (`pass:` keys) count in the totals but never get a row.
     pub rows: Vec<Row>,
@@ -101,7 +111,7 @@ fn focus(segments: &[Segment]) -> (i64, u32) {
     let mut stretch: Option<(String, i64)> = None;
     for seg in segments {
         match seg.kind {
-            SegmentKind::Away | SegmentKind::Gap => {
+            SegmentKind::Away | SegmentKind::Gap | SegmentKind::ScreenOff | SegmentKind::Asleep => {
                 if let Some((_, ms)) = stretch.take() {
                     longest = longest.max(ms);
                 }
@@ -140,7 +150,10 @@ pub fn summarize(segments: &[Segment]) -> Summary {
         total_ms: 0,
         active_ms: 0,
         passive_ms: 0,
+        watching_ms: 0,
         away_ms: 0,
+        screen_off_ms: 0,
+        asleep_ms: 0,
         rows: Vec::new(),
         longest_focus_ms: 0,
         switches: 0,
@@ -162,10 +175,19 @@ pub fn summarize(segments: &[Segment]) -> Summary {
         }
         match seg.kind {
             SegmentKind::Gap => continue,
+            SegmentKind::ScreenOff => {
+                summary.screen_off_ms += seg.ms();
+                continue;
+            }
+            SegmentKind::Asleep => {
+                summary.asleep_ms += seg.ms();
+                continue;
+            }
             SegmentKind::Away => summary.away_ms += seg.ms(),
             SegmentKind::Focus | SegmentKind::Glance => {
                 summary.active_ms += seg.active_ms;
                 summary.passive_ms += seg.passive_ms;
+                summary.watching_ms += seg.watching_ms;
                 if seg.key.starts_with(PASSTHROUGH_KEY_PREFIX) {
                     // In-use time, but never a place your time "went" (DESIGN §8.5).
                     *hidden.entry(seg.label.clone()).or_insert(0) += seg.ms();
@@ -507,7 +529,10 @@ mod tests {
                 total_ms: 0,
                 active_ms: 0,
                 passive_ms: 0,
+                watching_ms: 0,
                 away_ms: 0,
+                screen_off_ms: 0,
+                asleep_ms: 0,
                 rows: vec![],
                 longest_focus_ms: 0,
                 switches: 0,
@@ -536,7 +561,10 @@ mod tests {
         let s = summary_of(&samples);
         assert_eq!(s.away_ms, 60_000);
         assert_eq!(s.total_ms, 100_000);
-        assert_eq!(s.active_ms + s.passive_ms + s.away_ms, s.total_ms);
+        assert_eq!(
+            s.active_ms + s.passive_ms + s.watching_ms + s.away_ms,
+            s.total_ms
+        );
         assert_eq!(row_keys(&s), vec![("app:A", 30_000), ("app:B", 10_000)]);
     }
 

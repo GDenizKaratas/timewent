@@ -10,6 +10,7 @@ pub mod config_file;
 pub mod dto;
 pub mod engine;
 pub mod error;
+pub mod export;
 pub mod frame;
 pub mod language;
 pub mod login;
@@ -23,6 +24,7 @@ mod state;
 mod testkit;
 pub mod tracker;
 mod tray;
+pub mod update;
 pub mod views;
 mod window;
 
@@ -82,6 +84,11 @@ pub fn run() {
             commands::delete_session,
             commands::export_json_string,
             commands::copy_json,
+            commands::export_status,
+            commands::pick_folder,
+            commands::check_update,
+            commands::install_update,
+            commands::open_url,
         ])
         .setup(|app| setup(app).map_err(Into::into))
         .on_window_event(|window, event| {
@@ -118,7 +125,7 @@ pub fn run() {
             // Quit while tracking ends the session cleanly instead of leaving it to the
             // crash recovery of the next launch.
             if let Some(state) = app.try_state::<AppState>() {
-                if let Err(e) = state.engine.stop() {
+                if let Err(e) = state.engine.stop_with(true) {
                     eprintln!("timewent: could not end session on quit: {e}");
                 }
             }
@@ -137,6 +144,7 @@ fn setup(app: &mut App) -> error::Result<()> {
     let config_path = data_dir.join("config.json");
     let prefs_path = data_dir.join("prefs.json");
     let window_path = data_dir.join("window.json");
+    let update_path = data_dir.join("update.json");
     let first_time = login::first_time(fs::read_to_string(&prefs_path).ok().as_deref());
     let prefs = prefs::load(&prefs_path);
     let at_login = login::launched_at_login(std::env::args());
@@ -151,6 +159,8 @@ fn setup(app: &mut App) -> error::Result<()> {
             now_ms: clock::now_ms,
             day_start_ms: clock::local_midnight_ms,
             week_start_ms: clock::local_week_start_ms,
+            month_bounds: clock::local_month_bounds,
+            dates_bounds: clock::local_dates_bounds,
             input_now: timewent_probe::input_now,
             offset_at: clock::local_offset_s,
             timezone: clock::timezone_name,
@@ -164,6 +174,7 @@ fn setup(app: &mut App) -> error::Result<()> {
         prefs,
         prefs_path,
         window_path,
+        update_path,
     ));
 
     let handle = app.handle().clone();
@@ -196,11 +207,13 @@ fn setup(app: &mut App) -> error::Result<()> {
     state
         .engine
         .set_on_change(std::sync::Arc::new(move || tray::sync(&tray_handle)));
+    state.apply_auto_export();
     state.engine.set_auto(state.prefs().auto())?;
     if std::env::var(AUTOSTART_ENV).as_deref() == Ok("1") {
         app.state::<AppState>().start(&handle, false)?;
     }
     tray::sync(&handle);
+    state::spawn_weekly_update_check(&handle);
     Ok(())
 }
 

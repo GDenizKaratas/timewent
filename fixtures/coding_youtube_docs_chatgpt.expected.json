@@ -3,7 +3,10 @@
     "total_ms": 452000,
     "active_ms": 422000,
     "passive_ms": 30000,
+    "watching_ms": 0,
     "away_ms": 0,
+    "screen_off_ms": 0,
+    "asleep_ms": 0,
     "longest_focus_ms": 182000,
     "switches": 2,
     "categories": [{ "category": "code", "ms": 182000, "share": 0.4027 }, { "category": "docs", "ms": 180000, "share": 0.3982 }, { "category": "ai", "ms": 90000, "share": 0.1991 }],
@@ -48,10 +51,10 @@
     ]
   },
   "segments": [
-    { "key": "code:bank-agent-lab", "kind": "focus", "start_ms": 1791273600000, "end_ms": 1791273782000, "active_ms": 182000, "passive_ms": 0,
+    { "key": "code:bank-agent-lab", "kind": "focus", "start_ms": 1791273600000, "end_ms": 1791273782000, "active_ms": 182000, "passive_ms": 0, "watching_ms": 0,
       "explain": ["absorbed YouTube (2s) — under transient threshold 3s"] },
-    { "key": "web:docs", "kind": "focus", "start_ms": 1791273782000, "end_ms": 1791273962000, "active_ms": 150000, "passive_ms": 30000,
+    { "key": "web:docs", "kind": "focus", "start_ms": 1791273782000, "end_ms": 1791273962000, "active_ms": 150000, "passive_ms": 30000, "watching_ms": 0,
       "explain": ["passive 30s — idle ≥ 45s, kept as reading"] },
-    { "key": "web:chatgpt.com", "kind": "focus", "start_ms": 1791273962000, "end_ms": 1791274052000, "active_ms": 90000, "passive_ms": 0, "explain": [] }
+    { "key": "web:chatgpt.com", "kind": "focus", "start_ms": 1791273962000, "end_ms": 1791274052000, "active_ms": 90000, "passive_ms": 0, "watching_ms": 0, "explain": [] }
   ]
 }

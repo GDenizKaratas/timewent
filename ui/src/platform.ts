@@ -1,4 +1,4 @@
-import type { PeekEvent } from './types'
+import type { PeekEvent, UpdateCheck } from './types'
 
 // Everything that differs between the Tauri webview and a plain browser (dev / mock).
 // Tauri modules are imported lazily so the browser build never loads them.
@@ -24,6 +24,23 @@ export async function pickSavePath(fileName: string): Promise<string | null> {
   return save({ defaultPath: fileName, filters: [{ name: 'json', extensions: ['json'] }] })
 }
 
+/** PLAN §24.3: native folder picker (dialog plugin, needs `dialog:allow-open`). null = cancelled. */
+export async function pickFolder(): Promise<string | null> {
+  const { open } = await import('@tauri-apps/plugin-dialog')
+  const picked = await open({ directory: true, multiple: false })
+  return typeof picked === 'string' ? picked : null
+}
+
+/** PLAN §24.5 `What's new ↗`: the release page in the default browser (backend `open_url`). */
+export async function openExternal(url: string): Promise<void> {
+  if (!isTauri()) {
+    window.open(url, '_blank', 'noopener')
+    return
+  }
+  const { invoke } = await import('@tauri-apps/api/core')
+  await invoke('open_url', { url })
+}
+
 /** Move the window with the pointer (pill drag past the click threshold). No-op in a browser. */
 export async function startWindowDrag(): Promise<void> {
   if (!isTauri()) return
@@ -38,3 +55,10 @@ export async function onPeek(cb: (e: PeekEvent) => void): Promise<() => void> {
   return listen<PeekEvent>('peek', (e) => cb(e.payload))
 }
 
+
+/** PLAN §24.5 backend `update` event: the weekly check found a newer version. */
+export async function onUpdate(cb: (c: UpdateCheck) => void): Promise<() => void> {
+  if (!isTauri()) return () => {}
+  const { listen } = await import('@tauri-apps/api/event')
+  return listen<UpdateCheck>('update', (e) => cb(e.payload))
+}

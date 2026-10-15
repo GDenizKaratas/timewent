@@ -15,7 +15,8 @@ how the app behaves.
 3. **Metadata only.** No screenshots, no keystrokes, no clipboard reads, no page or file contents.
    Input is measured as *seconds since the last event* per event type, so the app is
    structurally unable to log keys.
-4. **Local only.** No network calls. Data never leaves the Mac.
+4. **Local only.** Data never leaves the Mac. The only network call is the update check: when
+   you press `Check for updates`, or once a week if you turn that on (off by default).
 5. **Raw ≠ interpreted.** Raw samples are stored and never changed. Everything you see is derived
    by a pure, deterministic function `f(samples, config)` and is recomputed whenever the config
    changes — including for past sessions.
@@ -52,7 +53,9 @@ ui/              (vanilla TypeScript)    the pill and the panel
 ### 2.2 Data flow
 
 A background thread samples every `poll_interval_ms` on absolute deadlines and appends to the
-store. Views are computed on request from raw samples. The open session is kept in an
+store. While the screen is off or locked it stores no samples: it only checks the screen state
+every 2 s and records each transition as an event (§3.4). Views are computed on request from
+raw samples and events. The open session is kept in an
 incremental segmenter that re-segments only the open tail; it is property-tested to stay
 byte-identical to a full recompute. Closed sessions never change, so their summaries are cached
 per config.
@@ -68,7 +71,7 @@ per config.
 | `window_title` | focused window title (needs Accessibility permission; empty otherwise) |
 | `url` | the active tab's URL, browsers only, when obtainable |
 | `idle` | seconds since the last key, mouse move, click and scroll — four numbers, never content |
-| `locked` | screen locked, screensaver, or login window frontmost |
+| `locked` | screen locked, screensaver, or login window frontmost (no sample is stored then, §3.4) |
 | `media_active` | something holds the display awake (video playback, a call) |
 | `audio` | what is playing sound: `{ bundle_id, app, title, host }`, or nothing |
 
@@ -82,13 +85,17 @@ per config.
 - **Idle:** `CGEventSourceSecondsSinceLastEventType` for key down, mouse moved, left mouse down
   and scroll wheel. No event tap, no Input Monitoring permission.
 - **Locked:** `CGSessionCopyCurrentDictionary`; `loginwindow` / `ScreenSaver.Engine` frontmost also count.
+- **Display off:** `CGDisplayIsAsleep(CGMainDisplayID())` — display sleep, `pmset displaysleepnow`,
+  a closed lid. Read with the idle times and the lock state in one cheap check, never stored in a
+  sample.
 - **Media:** any process holding a `PreventUserIdleDisplaySleep` power assertion.
 - **Audio:** a `PreventUserIdleSystemSleep` assertion owned by `coreaudiod` with `audio-out`; the
   player is its on-behalf-of process. One source per sample (not-frontmost first, then music
   players, browsers, others). Titles via AppleScript (Spotify/Music: `name — artist`; browsers: the
   first tab on a media host), only when the source changes or every 30 s.
 
-Nothing is read while locked. A sample costs ~1.5 ms; a URL lookup (on change only) ~110–140 ms.
+Nothing is read while the screen is off or locked. A sample costs ~1.5 ms; a URL lookup (on
+change only) ~110–140 ms.
 
 ### 3.3 What is never collected
 
@@ -96,24 +103,43 @@ Keystrokes or their contents, screenshots, clipboard contents, page or file cont
 anything from other users or the network. The only text recorded is what macOS already shows:
 app names, window titles, URLs and now-playing titles.
 
+### 3.4 Screen and power events
+While a session records, every screen and power transition is stored as an event
+`(ts_ms, kind)`:
+
+| kind | when |
+|---|---|
+| `screen_off` / `screen_on` | the main display went to sleep / woke |
+| `locked` / `unlocked` | the session locked (or the lock screen / screensaver came up) / unlocked |
+| `sleep` / `wake` | the Mac slept: wall-clock time passed while the monotonic clock stood still (more than 5 s) |
+
+While the screen is off or locked no samples are stored and nothing is read but the screen state,
+every 2 s. Sampling resumes on the tick that sees the screen on and unlocked, at the same instant
+as the event.
+
 ## 4. Presence
 
-Each sample is **active**, **reading** (passive) or **away**, from `idle = min(idle times)`:
+Each sample is **active**, **reading** (passive), **watching** or **away**, from
+`idle = min(idle times)`:
 
 | condition | presence |
 |---|---|
 | `locked` | away |
 | `idle < passive_after_s` (45 s) | active |
+| `media_active` | watching |
 | `idle < away_after_s` (180 s) | reading |
 | otherwise | away |
 
 - **Backdating:** within a maximal stretch of non-active samples (a gap breaks it), if any sample
   is away, every reading sample in that stretch becomes away. Reading then walking off is away
-  from the start of the stretch; reading then scrolling stays reading.
-- **Media and calls:** when `media_active` and not locked, idle never goes past reading.
-  Media-held reading samples are exempt from backdating: watching stays watching even if you walk
-  off afterwards.
-- **In use** = active + reading. Away and untracked gaps never count.
+  from the start of the stretch; reading then scrolling stays reading. A stretch that ends where
+  the screen went off or locked (§6.1) ends in away the same way.
+- **Watching:** media playing or a call (`media_active`, not locked) with no input. It is never
+  away, however long the idle, and is exempt from backdating: watching stays watching even if you
+  walk off afterwards. When the frontmost thing is in category `comms` the same state is named
+  `In a call`, otherwise `Watching` (one presence; the label is derived).
+- **In use** = active + reading + watching. Away, screen off, asleep and untracked gaps never
+  count.
 
 ## 5. Context derivation
 
@@ -169,10 +195,18 @@ passthrough; on, it is an ordinary app context.
 
 ### 6.1 Runs and gaps
 Each sample's effective key is `away` when away, else its context key. Consecutive samples with
-the same key form a run. A timestamp jump larger than `gap_after_s` ends the run and creates a
-**gap** (sleep, crash, app not running) covering the missing time. A sample lasts until the next
-sample in the same gap-free block (the last one lasts `poll_interval_ms`), so segments tile
-tracked time exactly.
+the same key form a run. A timestamp jump larger than `gap_after_s` ends the run, and the missing
+time is cut by the events (§3.4) into:
+
+- **screen off** — inside a screen_off/locked → screen_on/unlocked interval (locked counts as
+  screen off): recording paused;
+- **asleep** — inside a sleep → wake interval;
+- **gap** (not tracked) — anything else: a crash, the app not running, an opening event without
+  its closing one.
+
+Unexplained slivers no longer than `gap_after_s` join a neighbouring piece. A sample lasts until
+the next sample in the same gap-free block (the last one lasts `poll_interval_ms`), so segments
+tile time exactly.
 
 ### 6.2 Absorption
 A non-away run shorter than `transient_max_s` is a **transient** and never a segment of its own:
@@ -184,7 +218,9 @@ either side, the run stays as its own glance, so time is never lost.
 
 ### 6.3 Kinds
 Away runs → **away**. `transient_max_s ≤ duration < glance_max_s` → **glance**. Everything
-else → **focus**.
+else → **focus**. Missing time is **screen_off**, **asleep** or **gap** (§6.1); none of them is
+in use or away, and like gaps they break focus stretches, attribution and absorption. Each
+segment carries its active, reading and watching time separately.
 
 ### 6.4 Passthrough runs
 A passthrough run shorter than `glance_max_s` is absorbed like a transient, whatever the
@@ -204,7 +240,7 @@ nobody: it counts toward in-use time but never becomes a row (see §8.5).
 | `support_window_s` | 600 | research window for attribution (§7.2) |
 | `attribute_projects` | true | turn project attribution off |
 | `count_self` | false | count time spent looking at timewent |
-| `auto_split_after_s` (pref) | 1800 | auto mode ends a session after this long away (min 300) |
+| `auto_split_after_s` (pref) | 1800 | auto mode ends a session after this long away or with the screen off (min 300) |
 
 Constraints: passive < away, transient < glance, and the gap threshold longer than one sample.
 Invalid configs are rejected with a message naming the setting.
@@ -248,8 +284,9 @@ details (files, pages), largest first. The panel shows the top 5; the rest are o
 
 ### 8.2 Focus and switches
 - **Longest focus:** the longest stretch of adjacent segments with the same row key; passthrough
-  segments are transparent but add no time, away and gaps break it.
-- **Switches:** boundaries between such stretches not separated by away or a gap.
+  segments are transparent but add no time; away, gaps, screen off and asleep break it.
+- **Switches:** boundaries between such stretches not separated by away, a gap, screen off or
+  asleep.
 
 ### 8.3 Categories
 Time per category over in-use time, using each segment's own category: research done for a
@@ -264,6 +301,11 @@ whose visible tab is not the one playing. Locked time, calls and runs shorter th
 Uncredited passthrough time (§6.4) counts toward in use but has no row, so visible shares can sum
 to less than 100%. The summary lists it separately as `not_shown`.
 
+### 8.6 Totals
+Every summary has `active`, `reading`, `watching`, `away`, `screen_off` and `asleep` time. In use
+is active + reading + watching; total is in use + away. Screen off and asleep are counted apart
+and belong to neither.
+
 ## 9. Explanations
 
 Every segment can explain itself as short, terminal-comment-style lines:
@@ -272,7 +314,10 @@ Every segment can explain itself as short, terminal-comment-style lines:
 # absorbed youtube.com (1.7s) — under transient threshold 3s
 # away: no input for 212s (threshold 180s)
 # passive 1m40s — idle ≥ 45s, kept as reading
-# kept as passive 6m — media/meeting kept the display awake
+# watching 6m00s — video playing, no input needed
+# away: then the screen went off
+# screen off 42m00s — recording paused
+# asleep 1h02m03s — the Mac was sleeping
 # docs.rs counted as research for bank-agent-lab (between two bank-agent-lab blocks, 6m apart)
 # github.com/acme/bank-agent-lab matched project bank-agent-lab
 # iTerm2 counted as coding — your activity
@@ -292,23 +337,24 @@ LLM without a manual. Copy and Download produce the same bytes. Example: `docs/e
 |---|---|
 | `schema` | `"timewent.report.v3"` |
 | `about` | one English sentence explaining the terms used in the file |
-| `range` | `kind` (`session` · `today` · `week` · `all`), local `date`, `from`/`to` as local `HH:MM:SS` (dates for multi-day), IANA `timezone` |
-| `totals` | `in_use_s, active_s, reading_s, away_s, not_tracked_s, longest_focus_s, switches` |
+| `range` | `kind` (`session` · `today` · `week` · `month` · `between` · `all`), local `date`, `from`/`to` as local `HH:MM:SS` (inclusive dates for multi-day), IANA `timezone` |
+| `totals` | `in_use_s, active_s, reading_s, watching_s, away_s, screen_off_s, asleep_s, not_tracked_s, longest_focus_s, switches` |
 | `where` | top 10 rows: `{ name, kind: project·activity·app·site, category, seconds, share, breakdown?, top_details? (≤5) }` |
 | `other_s` | seconds in rows beyond the top 10 |
 | `listening` | `[{ title, source, seconds }]` |
 | `sessions` | session/today only: `[{ from, to, in_use_s, blocks, short_visits }]` |
-| `days` | week/all instead of `sessions`: `[{ date, in_use_s, top (≤3) }]` |
+| `days` | week, month, between and all instead of `sessions`: `[{ date, in_use_s, top (≤3) }]` |
 | `rules` | `passive_after_s, away_after_s, transient_max_s, glance_max_s` |
 | `generated` | local ISO-8601 with offset |
 
-- **Blocks** are chronological segments of 60 s or more (focus, and away of at least
-  `away_after_s`); adjacent blocks with the same name merge. Each has `from, to, name, detail?,
-  kind, seconds, why?`.
+- **Blocks** are chronological segments of 60 s or more (focus, screen off and asleep, and away
+  of at least `away_after_s`); adjacent blocks with the same name merge. Each has `from, to,
+  name, detail?, kind (focus · away · screen_off · asleep), seconds, why?`. Shorter screen-off
+  and asleep time is only in the totals.
 - **Short visits** sum everything shorter in a session: `{ count, seconds, top (≤5) }`. Gaps are
   implied by session boundaries.
 - **`why`** appears only where it changes meaning: research attribution, project match, your
-  activity, media kept as reading, and uncredited passthrough of 60 s or more. It is written in
+  activity, watching, and uncredited passthrough of 60 s or more. It is written in
   the app's language.
 - Seconds are integers, shares have 2 decimals. No raw samples, no internal keys, no config dump.
   Local dates and times are computed per instant, so DST is handled. A day's report stays small
@@ -326,7 +372,9 @@ One card, 340 px wide, always on top by default. Collapsed it is just the pill:
 
 Line 1 is what you are on now (the project or activity when there is one) and its time this
 session; line 2 the detail and the session clock (wall-clock time since start, away included).
-The dot is green when active, amber when reading, red when away (`Away · since 14:48`). Not
+The dot is green when active or watching, amber when reading, red when away
+(`Away · since 14:48`). While watching, line 2 says `Watching` or `In a call` instead of the
+detail. Not
 tracking, line 1 reads `○ timewent` and line 2 `Today 3:12:00 in use`, `space to start`, or
 `Ended · in use 1:21:15`. Without Accessibility, line 2 offers `Allow accessibility ↗`. Clicking
 the text toggles the panel; dragging more than 4 px moves the window.
@@ -345,15 +393,19 @@ Session · Today · Week                 [Copy] [Download] [⚙]
 
 - Rows show an LED meter, the share of in-use time and the time; the live row's meter is green.
   Opening a row shows its breakdown and up to 5 details, then `+n more`.
-- The in-use tooltip lists active, reading and away time, and every category with its share.
+- The in-use tooltip lists active, reading, watching (when there is any) and away time, and
+  every category with its share.
 - The tape beside `▸ Details` is the range at a glance (cell height: active, reading, glance;
-  hatched red: away). Clicking a cell opens details and selects that segment.
+  watching lit like active with a faint scanline; hatched red: away; screen off a dark hollow
+  full-height cell; asleep a hollow low cell; not tracked a dot). Clicking a cell opens details
+  and selects that segment.
 - `▸ Details` (state remembered) adds the tape's time axis, away and up to two ♪ lines, and
-  recent activity (what, when, how long; latest first; its own scroll box). Opening a recent
-  item shows its explanation.
+  recent activity (what, when, how long; latest first; its own scroll box; screen off and asleep
+  are named, dimmed). Opening a recent item shows its explanation.
 - Ranges: Session (current or last), Today, Week (since Monday). Default is Today in auto mode,
   Session otherwise; a choice holds until relaunch.
-- **Copy** puts the report JSON on the clipboard; **Download** saves it as a file.
+- **Copy** puts the report JSON of the range on screen on the clipboard; **Download** saves it as
+  a file.
 - Nothing scrolls sideways; summary lines stay on one line and shorten names first.
 
 ### 11.3 Peek, hide and esc
@@ -370,22 +422,52 @@ Stopping expands the panel on the session that just ended, with a two-line recei
 (`Session ended  [Copy]` / `bank-agent-lab 1:14 · Away 13m`), cleared by the next collapse or start.
 
 ### 11.5 History
-Settings → History lists past sessions, newest first, 20 at a time: date, time range, in-use time
-and top row. Clicking a row opens that session's report, with a strip on top
+Settings → History starts with a range row: `[This month] [Last month] [All] [Pick dates…]`.
+`Pick dates…` opens two native date inputs (from the 1st of this month to today; nothing after
+today) and `[Show]`. Each choice opens the panel on that range with a context strip
+(`October 2026  [← History]`, `01.10 – 15.10  [← History]`, the year added when it is not this
+one), exactly like a past session; Copy and Download then use that range.
+
+Below it, past sessions, newest first, 20 at a time: date, time range, in-use time and top row.
+Clicking a row opens that session's report, with a strip on top
 (`06.10 · 02:21–04:51  [← History]`); esc returns to the list. `Delete` asks inline and removes the
-session and its raw samples permanently; the open session cannot be deleted. `Download all`
-exports range `all`. The data path and version sit at the bottom.
+session, its raw samples and its screen events permanently; the open session cannot be deleted.
+Nothing is ever deleted any other way.
+
+`# auto-save`: `[x] Save each session as JSON` and `Folder ~/Documents/timewent [Change]`
+(native folder picker; picking a folder turns auto-save on). When on, every session that ends —
+a manual stop, an auto split, quit, or one left open by a crash and closed at the next launch —
+is written as its session report to `{folder}/timewent-YYYY-MM-DD-HHMM-s{id}.json` (local start
+time), in the background. `~` is the home folder and the folder is created if missing. Below,
+dim: `Last saved {file}`, or the error in dim red; a failure never interrupts anything. The data
+path and version sit at the bottom.
 
 ### 11.6 Settings
 Tabs: **General** (language, keep on top, open at login, auto start, count timewent itself, peek
-key, quit), **Tracking** (passive after, away after, auto split; the rest under `▸ Advanced`),
+key, update, quit), **Tracking** (passive after, away after, auto split; the rest under `▸ Advanced`),
 **Activities**, **History**, **Keys**. Labels are human, with units in words; the raw setting name
 is only in the tooltip.
 
+`# update` (General): `timewent 0.1.0  [Check for updates]`. The answer is `Up to date`, or
+`0.1.2 is ready  [Install & restart]` with `What's new ↗` (the release page) and the dim comment
+`# macOS will ask for accessibility again after updating`. `[ ] Check weekly` is off by default;
+when on, a check runs at most once a week and a newer version puts a small dot on ⚙ and the ready
+line in General.
+
+A check is one HTTPS request for the latest GitHub release of `GDenizKaratas/timewent`; its tag
+(`vX.Y.Z`) is compared with the app's version. Install downloads the release's
+`timewent-macos-universal.zip` over HTTPS, unpacks it with `ditto`, and checks the bundle id
+(`dev.timewent.app`), a newer version in its Info.plist and `codesign --verify --deep --strict`.
+Then it ends the session cleanly, replaces the running bundle in place (the old one is put back
+if the swap fails), clears quarantine, relaunches and quits. Data and prefs are untouched. Errors
+arrive as a code (network, not writable, verify failed, no download, folder, unknown) that the
+ui words in its language.
+
 ### 11.7 Auto start
 Off by default. When on, a session starts on the first input after launch or after a split. A
-session ends when away reaches `auto_split_after_s` (at the last input, or at the lock), or at
-a sleep gap. Media never splits a session. While waiting, timewent checks idle every 5 s instead
+session ends when away reaches `auto_split_after_s` (at the last input), when the screen has been
+off or locked for `auto_split_after_s` (at the moment it went off), or when the Mac slept (at its
+last sample). A shorter screen-off does not split. Watching never splits a session. While waiting, timewent checks idle every 5 s instead
 of sampling. A manual stop pauses auto mode until a manual start, toggling it, or relaunch. The
 pill shows `Auto` next to the time.
 
@@ -406,11 +488,18 @@ capital; the brand `timewent`, comment lines, units, key-cap names and data stay
 | `get_view(range)`, `list_sessions(limit)`, `sessions_overview(limit, offset)`, `delete_session(id)` | views and history |
 | `export_json(range, path)`, `export_json_string(range)`, `copy_json(range)` | the report as a file, a string, or on the clipboard (native) |
 | `get_config`, `set_config`, `get_prefs`, `set_prefs`, `seen_sources`, `get_info` | settings |
+| `export_status()`, `pick_folder()` | auto-save: the last saved path or `{ code, detail }` error; native folder picker |
+| `check_update()`, `install_update()`, `open_url(url)` | updates: `{ current, latest, newer, notes_url, error }`; install rejects with `{ code, detail }` as JSON; open a page of this repository only |
 | `set_layout`, `resize_window`, `hide_window`, `end_peek`, `quit_app`, `open_accessibility_settings` | window and app |
 
-`Range` is `{ kind: 'session', id } | { kind: 'today' } | { kind: 'week' } | { kind: 'all' }`.
-Today and week are resolved in the system time zone by the app, never in core. The backend emits
-a `peek` event `{ open, mode }`.
+`Range` is `{ kind: 'session', id } | { kind: 'today' } | { kind: 'week' } | { kind: 'all' } |
+{ kind: 'month', offset } | { kind: 'between', from, to }` (`offset` 0 = this month, -1 = last
+month; `from`/`to` inclusive local `YYYY-MM-DD`). Calendar ranges are resolved in the system time
+zone by the app, never in core. Presence is `active · passive · watching · away`, and
+`current.watching_label` is `watching · call · null`. View totals include `watching_ms`,
+`screen_off_ms` and `asleep_ms`; segment kinds are `focus · glance · away · gap · screen_off ·
+asleep`. The backend emits a `peek` event `{ open, mode }` and, from the weekly check, an `update`
+event with the `check_update` payload.
 
 ### 11.11 Keys
 
@@ -430,7 +519,8 @@ a `peek` event `{ open, mode }`.
 ## 12. Storage & privacy
 
 Everything lives in `~/Library/Application Support/dev.timewent.app/`: `timewent.db` (SQLite),
-`config.json` (analysis settings), `prefs.json` (app preferences), `window.json` (last position).
+`config.json` (analysis settings), `prefs.json` (app preferences), `window.json` (last position),
+`update.json` (when the weekly update check last ran).
 
 | table | content |
 |---|---|
@@ -438,20 +528,24 @@ Everything lives in `~/Library/Application Support/dev.timewent.app/`: `timewent
 | `contexts` | deduplicated `(bundle_id, app_name, window_title, url)` |
 | `audio` | deduplicated now-playing sources |
 | `samples` | `(session_id, ts_ms)` → context, four idle times (ms), `locked`, `media_active`, audio |
+| `events` | `(ts_ms, kind)` screen and power transitions (§3.4); not tied to a session |
 
 WAL mode, foreign keys on, migrations in place by `user_version`. An open session left by a crash
-is closed at its last sample on launch. Deleting a session removes its samples, then contexts and
-audio sources nothing uses any more, in one transaction. No data is sent anywhere; exports happen
-only when you Copy or Download.
+is closed at its last sample on launch. Deleting a session removes its samples and the events
+within its time, then contexts and audio sources nothing uses any more, in one transaction. No
+data is sent anywhere; exports happen only when you Copy or Download, and as auto-save files in
+the folder you chose (§11.5).
 
 ## 13. Platform notes
 
-timewent runs on macOS (11+). Everything platform-specific is in `timewent-probe` (the `Probe`
+timewent runs on macOS (12+). Everything platform-specific is in `timewent-probe` (the `Probe`
 trait: one `Sample` per call) plus a few window details in `src-tauri` (transparent always-on-top
 window, Spaces / full-screen behaviour, login item, native pasteboard). Core, store and UI are
 portable. A Windows or Linux port needs:
 
 - a new `Probe`: foreground window and process, window title, browser URL where possible, idle
-  time per input type (or one combined idle time), screen lock, and optionally media/audio state;
-- the window, tray, global-shortcut and login-item glue for that platform;
+  time per input type (or one combined idle time), screen lock, display off, and optionally
+  media/audio state;
+- the window, tray, global-shortcut and login-item glue for that platform, and sleep detection
+  (the tracker compares the wall clock with a monotonic clock that stops while asleep);
 - the same rule: metadata only, no input hooks that can read keys.

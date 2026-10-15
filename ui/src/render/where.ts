@@ -1,7 +1,7 @@
 // "where your time went": top rows with LED meters, then `show all (+n)` when there are more.
 import { h } from '../dom'
 import { t } from '../i18n'
-import { capDetails, moreToggle, type WhereSummary } from '../viewmodel'
+import { capDetails, moreToggle, timeColumnCh, type WhereSummary } from '../viewmodel'
 import { tbtn } from './button'
 import { meter } from './meter'
 
@@ -17,6 +17,7 @@ export function renderWhere(
     el.replaceChildren(h('div', { class: 'empty' }, t('nothing_tracked')))
     return
   }
+  el.style.setProperty('--time-ch', `${timeColumnCh(s.rows)}ch`)
   const rows = s.rows.flatMap((r): (Node | string)[] => {
     const expandable = r.expandable
     const isOpen = expandable && open.has(r.key)

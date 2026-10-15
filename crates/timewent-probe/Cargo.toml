@@ -42,6 +42,9 @@ objc2-application-services = { version = "0.3", default-features = false, featur
 ] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = [
     "std",
+    "libc", # boolean_t of CGDisplayIsAsleep
+    "CGDirectDisplay", # CGMainDisplayID
+    "CGDisplayConfiguration", # CGDisplayIsAsleep: "screen off" (DESIGN §3.2)
     "CGEventSource",
     "CGEventTypes",
     "CGSession",

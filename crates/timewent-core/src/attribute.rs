@@ -174,7 +174,7 @@ pub(crate) fn resolve(segments: &mut [Segment], config: &Config) {
 }
 
 fn is_barrier(s: &Segment) -> bool {
-    matches!(s.kind, SegmentKind::Away | SegmentKind::Gap)
+    s.kind == SegmentKind::Away || s.kind.is_offline()
 }
 
 fn attribute_localhost(segments: &mut [Segment]) {
@@ -187,12 +187,12 @@ fn attribute_localhost(segments: &mut [Segment]) {
         let before = segments[..i]
             .iter()
             .rev()
-            .take_while(|s| s.kind != SegmentKind::Gap)
+            .take_while(|s| !s.kind.is_offline())
             .find(|s| code(s))
             .map(|s| (segments[i].start_ms - s.end_ms, s.project.clone()));
         let after = segments[i + 1..]
             .iter()
-            .take_while(|s| s.kind != SegmentKind::Gap)
+            .take_while(|s| !s.kind.is_offline())
             .find(|s| code(s))
             .map(|s| (s.start_ms - segments[i].end_ms, s.project.clone()));
         let nearest = match (before, after) {
@@ -255,7 +255,7 @@ mod tests {
     use crate::config::Config;
     use crate::context::Category;
     use crate::sample::Sample;
-    use crate::segment::{segment, Evidence, Segment, SegmentKind};
+    use crate::segment::{segment, Evidence, Segment};
     use crate::summary::{summarize, RowKind};
     use crate::testkit::spans::*;
 
@@ -266,7 +266,7 @@ mod tests {
     /// `(label, project)` per non-gap segment.
     fn projects(segs: &[Segment]) -> Vec<(&str, Option<&str>)> {
         segs.iter()
-            .filter(|s| s.kind != SegmentKind::Gap)
+            .filter(|s| !s.kind.is_offline())
             .map(|s| (s.label.as_str(), s.project.as_deref()))
             .collect()
     }

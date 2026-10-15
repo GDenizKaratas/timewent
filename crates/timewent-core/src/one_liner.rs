@@ -6,9 +6,10 @@ use crate::summary::Summary;
 
 /// `1:11 in use · bank-agent-lab 1:05 · away 13m · longest focus 47m`
 /// (tr: `1:11 kullanımda · bank-agent-lab 1:05 · uzakta 13dk · en uzun odak 47dk`).
-/// In use = active + passive (the header's number); parts that are zero are left out.
+/// In use = active + passive + watching (the header's number); parts that are zero are left
+/// out.
 pub fn one_liner(summary: &Summary, lang: Lang) -> String {
-    let in_use = summary.active_ms + summary.passive_ms;
+    let in_use = summary.active_ms + summary.passive_ms + summary.watching_ms;
     if in_use == 0 && summary.away_ms == 0 {
         return match lang {
             Lang::En => "nothing tracked yet",
@@ -73,7 +74,10 @@ mod tests {
             total_ms: active + passive + away,
             active_ms: active,
             passive_ms: passive,
+            watching_ms: 0,
             away_ms: away,
+            screen_off_ms: 0,
+            asleep_ms: 0,
             rows: rows
                 .iter()
                 .map(|(label, ms)| Row {
@@ -146,6 +150,13 @@ mod tests {
             one_liner(&summary(0, 0, 5 * M, 0, &[]), Lang::En),
             "0s in use · away 5m"
         );
+    }
+
+    #[test]
+    fn watching_is_in_use() {
+        let mut s = summary(10 * M, 0, 0, 0, &[]);
+        s.watching_ms = 20 * M;
+        assert_eq!(one_liner(&s, Lang::En), "30m in use");
     }
 
     #[test]

@@ -96,6 +96,7 @@ html.browser .shell {
 .faint { color: var(--faint); }
 .tone-active { color: var(--accent); }
 .tone-passive { color: var(--passive); }
+.tone-watching { color: var(--accent); } /* PLAN §24.2: watching is in use — green dot like active */
 .tone-away { color: var(--away); }
 .tone-glance { color: var(--dim); }
 .tone-gap,
@@ -311,7 +312,7 @@ hr {
 .row {
   display: grid;
   /* label (ellipsizes first) | meter: 10 cells × 6px + 9 gaps | % | time */
-  grid-template-columns: minmax(0, 1fr) 69px 30px 7ch; /* time: up to 1:14:03 */
+  grid-template-columns: minmax(0, 1fr) 69px 30px var(--time-ch, 7ch); /* time: 1:14:03; wider over a month / all (renderWhere) */
   column-gap: 8px;
   padding: 0 4px;
   margin: 0 -4px;
@@ -403,6 +404,15 @@ hr {
 .led.tone-glance { background: var(--dim); height: 6px; }
 .led.tone-away { color: var(--away); }
 .led.tone-gap { background: var(--faint); height: 2px; }
+/* PLAN §24.2 watching: lit like active, with a quiet scanline texture (a screen playing) */
+.led.tone-watching {
+  height: 12px;
+  background: repeating-linear-gradient(to bottom, var(--soft) 0 1px, var(--dim) 1px 2px);
+}
+/* PLAN §24.1: screen off = a dark, hollow full-height cell; asleep = a hollow low cell. Never red
+   (not away), never the 2px "not tracked" dash. */
+.led.tone-screen_off { height: 14px; box-shadow: inset 0 0 0 1px var(--faint); }
+.led.tone-asleep { height: 6px; box-shadow: inset 0 0 0 1px var(--faint); }
 .led.tone-empty { color: var(--border); height: 2px; }
 .led.live { background: var(--accent); animation: live 2.4s ease-in-out infinite; }
 @keyframes live {
@@ -450,7 +460,7 @@ hr {
 .act {
   display: grid;
   /* what (ellipsizes first) → when (fixed, dim, right) → how long (fixed, right) */
-  grid-template-columns: minmax(0, 1fr) 79px 7ch; /* 7ch fits 1sa04dk / 1h04m */
+  grid-template-columns: minmax(0, 1fr) 79px 8ch; /* 8ch fits 15sa30dk (long gaps in week / month) */
   column-gap: 8px;
   padding: 0 4px;
   margin: 0 -4px;
@@ -472,6 +482,12 @@ hr {
 .act.k-glance .what { color: var(--dim); }
 .act.k-away .what { color: var(--away); }
 .act.k-gap > * { color: var(--faint); }
+.act.k-screen_off .what,
+.act.k-asleep .what { color: var(--dim); }
+.act.k-screen_off .dur,
+.act.k-asleep .dur,
+.act.k-screen_off .when,
+.act.k-asleep .when { color: var(--faint); }
 .act.open { background: var(--hover); }
 .explain {
   color: var(--dim);
@@ -817,7 +833,6 @@ hr.group { margin: 10px calc(-1 * var(--pad)); }
 .comment.purpose { margin: 2px 0 8px; }
 .adv-head { margin-top: 8px; }
 .advanced { margin-top: 4px; }
-.hist-head { display: flex; justify-content: flex-end; margin-bottom: 6px; }
 .hist-row {
   display: grid;
   /* date · range · in-use · label (ellipsizes first) · delete / ● now */
@@ -882,3 +897,85 @@ hr.group { margin: 10px calc(-1 * var(--pad)); }
   text-overflow: ellipsis;
 }
 .line-value { color: var(--fg); flex: none; }
+
+/* PLAN §24.4 history ranges: `[This month] [Last month] [All] [Pick dates…]` on one line at 340px */
+.hist-ranges {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 6px;
+  white-space: nowrap;
+}
+.hist-ranges .tbtn { padding: 0 5px; }
+.tbtn.on { border-color: var(--dim); background: var(--hover); }
+.hist-pick {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 8px;
+  min-width: 0;
+}
+.hist-pick input.date {
+  font: inherit;
+  font-size: 11px;
+  color: var(--fg);
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--faint);
+  border-radius: 0;
+  padding: 0;
+  min-width: 0;
+  width: 13ch;
+  color-scheme: dark;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.hist-pick input.date:focus { outline: none; border-bottom-color: var(--accent); }
+.tbtn:disabled,
+.tbtn:disabled:hover {
+  color: var(--faint);
+  border-color: var(--border);
+  background: transparent;
+  cursor: default;
+}
+
+/* PLAN §24.3 auto-save: Folder <path, ellipsizes> [Change]; status dim / dim red */
+.auto-folder { min-width: 0; white-space: nowrap; }
+.auto-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--soft);
+}
+.auto-folder.off .auto-path { color: var(--faint); }
+.auto-status,
+.upd-result {
+  color: var(--dim);
+  font-size: 11px;
+  line-height: 16px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-top: 2px;
+}
+.auto-status.err,
+.upd-result.err { color: var(--away); opacity: 0.8; }
+
+/* PLAN §24.5 update group */
+.upd-line { min-width: 0; white-space: nowrap; margin-bottom: 2px; }
+.upd-ready { color: var(--fg); }
+.upd-notes .tbtn.link { border-color: transparent; padding: 0 4px; margin-left: -4px; }
+.upd-caveat { margin: 0 0 2px; }
+.upd-weekly { margin-top: 6px; }
+/* the ⚙ dot: tiny, dim, top-right of the key-cap */
+.tbtn.icon-sm { position: relative; }
+.upd-dot {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--soft);
+  pointer-events: none;
+}

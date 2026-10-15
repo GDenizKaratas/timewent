@@ -13,11 +13,11 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use timewent_core::{Sample, SessionMeta};
+use timewent_core::{Event, EventKind, Sample, SessionMeta};
 use timewent_probe::{InputNow, Probe};
 use timewent_store::SessionId;
 
-use crate::auto::{input_resumed, AutoCfg, AutoTrack, Decision, Then, WAIT_MS};
+use crate::auto::{input_resumed, off_split, AutoCfg, AutoTrack, Decision, Then, WAIT_MS};
 use crate::shared::{lock, read, SharedConfig, SharedCounter, SharedStore};
 
 /// The open session, if any. Written by the engine (manual start/stop) and the driver
@@ -28,6 +28,14 @@ pub type SharedAuto = Arc<Mutex<Option<AutoCfg>>>;
 /// Called after the driver opened or closed a session (tray / ui refresh).
 pub type OnChange = Arc<dyn Fn() + Send + Sync>;
 pub type InputFn = Box<dyn Fn() -> InputNow + Send>;
+/// Called with every session the loop ends (auto split), carrying its end (auto export).
+pub type OnEnd = Arc<dyn Fn(SessionMeta) + Send + Sync>;
+
+/// While the screen is off or locked only its state is polled, this often (DESIGN §11.7).
+pub const OFF_POLL_MS: u64 = 2_000;
+/// Wall-clock time that passed while the monotonic clock stood still by more than this is
+/// a sleep (the monotonic clock pauses while the Mac sleeps).
+pub const SLEEP_MIN_MS: i64 = 5_000;
 
 pub struct Tracker {
     probe: Box<dyn Probe + Send>,
@@ -68,6 +76,18 @@ impl Tracker {
         Ok(())
     }
 
+    /// Screen / power transitions go to the store too; they count as appends because they
+    /// change what the session's samples derive to.
+    pub fn append_event(&self, ts_ms: i64, kind: EventKind) {
+        let event = Event { ts_ms, kind };
+        match lock(&self.store).append_event(&event) {
+            Ok(()) => {
+                self.appended.fetch_add(1, Ordering::Release);
+            }
+            Err(e) => eprintln!("timewent: event {}: {e}", kind.as_str()),
+        }
+    }
+
     pub fn tick(
         &mut self,
         now_ms: i64,
@@ -91,7 +111,22 @@ pub struct Driver {
     pub auto: SharedAuto,
     pub input: InputFn,
     pub on_change: OnChange,
+    pub on_end: OnEnd,
     track: AutoTrack,
+    screen: Screen,
+    /// `(wall ms, monotonic ms)` of the previous step, for sleep detection.
+    last_step: Option<(i64, u64)>,
+}
+
+/// What the tracker last saw of the screen, to write an event on every change.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Screen {
+    display_off: bool,
+    locked: bool,
+    /// When it last went off (display or lock), while it still is.
+    off_since: Option<i64>,
+    /// The Mac slept while the screen was off: coming back is a sleep gap after all.
+    slept_while_off: bool,
 }
 
 impl Driver {
@@ -108,28 +143,65 @@ impl Driver {
             auto,
             input,
             on_change,
+            on_end: Arc::new(|_| {}),
             track: AutoTrack::default(),
+            screen: Screen::default(),
+            last_step: None,
         }
     }
 
-    /// One iteration at wall time `now_ms`. Returns ms until the next one (0 = at once), or
-    /// `None` when there is nothing left to do (manual mode, no session): the thread exits.
+    /// One iteration at wall time `now_ms`, without sleep detection (tests).
     pub fn step(&mut self, now_ms: i64) -> Option<u64> {
+        self.step_at(now_ms, None)
+    }
+
+    /// One iteration at wall time `now_ms`; `mono_ms` is a monotonic clock that stands still
+    /// while the Mac sleeps. Returns ms until the next one (0 = at once), or `None` when
+    /// there is nothing left to do (manual mode, no session): the thread exits.
+    pub fn step_at(&mut self, now_ms: i64, mono_ms: Option<u64>) -> Option<u64> {
         let auto = *lock(&self.auto);
         let open = lock(&self.open).clone();
         let interval = u64::from(self.tracker.interval_ms());
+        let slept = self.slept(now_ms, mono_ms);
         match (open, auto) {
             (None, None) => None,
             (None, Some(_)) => {
+                self.screen = Screen::default();
                 let input = (self.input)();
-                if !input_resumed(input.idle_s, input.locked) {
+                if !input_resumed(input.idle_s, input.screen_off()) {
                     return Some(WAIT_MS);
                 }
                 self.open_session(now_ms);
                 Some(0)
             }
             (Some(meta), auto) => {
+                if let Some(sleep_at) = slept {
+                    // DESIGN §6.1: the hole is asleep, not "not tracked".
+                    self.tracker.append_event(sleep_at, EventKind::Sleep);
+                    self.tracker.append_event(now_ms, EventKind::Wake);
+                    if self.screen.off_since.is_some() {
+                        self.screen.slept_while_off = true;
+                    }
+                }
+                let input = (self.input)();
+                self.screen_changes(now_ms, input.display_off, input.locked);
+                if let Some(since) = self.screen.off_since {
+                    // Recording paused: no sample, no frontmost/AX/URL work.
+                    if let Some(end_ms) =
+                        auto.and_then(|a| off_split(since, now_ms, meta.started_at_ms, a))
+                    {
+                        self.close_session(&meta, end_ms);
+                        self.screen = Screen::default();
+                        return Some(WAIT_MS);
+                    }
+                    return Some(OFF_POLL_MS);
+                }
                 let sample = self.tracker.sample(now_ms);
+                if sample.locked {
+                    // The lock screen came up between the check and the sample.
+                    self.screen_changes(now_ms, input.display_off, true);
+                    return Some(OFF_POLL_MS);
+                }
                 let decision = match auto {
                     Some(a) => {
                         let config = read(&self.tracker.config).clone();
@@ -159,6 +231,52 @@ impl Driver {
         }
     }
 
+    /// `Some(when it fell asleep)` if the Mac slept since the previous step.
+    fn slept(&mut self, now_ms: i64, mono_ms: Option<u64>) -> Option<i64> {
+        let mono = mono_ms?;
+        let prev = self.last_step.replace((now_ms, mono));
+        let (wall0, mono0) = prev?;
+        let awake = i64::try_from(mono.saturating_sub(mono0)).unwrap_or(i64::MAX);
+        let asleep = (now_ms - wall0).saturating_sub(awake);
+        (asleep > SLEEP_MIN_MS).then_some(now_ms - asleep)
+    }
+
+    /// Writes an event for every change of the display / lock state and keeps `off_since`.
+    fn screen_changes(&mut self, now_ms: i64, display_off: bool, locked: bool) {
+        let was = self.screen;
+        if display_off != was.display_off {
+            let kind = if display_off {
+                EventKind::ScreenOff
+            } else {
+                EventKind::ScreenOn
+            };
+            self.tracker.append_event(now_ms, kind);
+        }
+        if locked != was.locked {
+            let kind = if locked {
+                EventKind::Locked
+            } else {
+                EventKind::Unlocked
+            };
+            self.tracker.append_event(now_ms, kind);
+        }
+        let off = display_off || locked;
+        self.screen.display_off = display_off;
+        self.screen.locked = locked;
+        match (was.off_since, off) {
+            (None, true) => self.screen.off_since = Some(now_ms),
+            (Some(_), false) => {
+                // Back: the hole is explained, unless the Mac slept in it (a split, as today).
+                if !was.slept_while_off {
+                    self.track.resume();
+                }
+                self.screen.off_since = None;
+                self.screen.slept_while_off = false;
+            }
+            _ => {}
+        }
+    }
+
     fn store(&self, session_id: SessionId, sample: &Sample) {
         if let Err(e) = self.tracker.append(session_id, sample) {
             eprintln!("timewent: tick failed: {e}");
@@ -185,10 +303,15 @@ impl Driver {
     }
 
     fn close_session(&mut self, meta: &SessionMeta, end_ms: i64) {
-        if let Err(e) = lock(&self.tracker.store).end_session(meta.id, end_ms) {
-            eprintln!("timewent: auto split failed: {e}");
-        }
+        let ended = lock(&self.tracker.store).end_session(meta.id, end_ms);
         *lock(&self.open) = None;
+        match ended {
+            Ok(()) => (self.on_end)(SessionMeta {
+                ended_at_ms: Some(end_ms),
+                ..meta.clone()
+            }),
+            Err(e) => eprintln!("timewent: auto split failed: {e}"),
+        }
         (self.on_change)();
     }
 }
@@ -241,7 +364,7 @@ impl TrackerThread {
                     if stopped {
                         return;
                     }
-                    let Some(next_in) = driver.step(wall_ms()) else {
+                    let Some(next_in) = driver.step_at(wall_ms(), Some(since_start())) else {
                         return;
                     };
                     let now = since_start();
@@ -400,6 +523,9 @@ mod tests {
         open: SharedOpen,
         changes: Arc<AtomicU32>,
         idle_ms: Arc<AtomicU64>,
+        /// bit 0: display off, bit 1: locked.
+        screen: Arc<AtomicU32>,
+        ended: Arc<Mutex<Vec<SessionMeta>>>,
     }
 
     /// A driver with no session open; `auto` decides manual vs auto mode.
@@ -411,24 +537,204 @@ mod tests {
         let idle_ms = Arc::new(AtomicU64::new(60_000));
         let c = changes.clone();
         let i = idle_ms.clone();
+        let screen = Arc::new(AtomicU32::new(0));
+        let sc = screen.clone();
+        let ended: Arc<Mutex<Vec<SessionMeta>>> = Arc::default();
+        let en = ended.clone();
+        let mut driver = Driver::new(
+            r.tracker,
+            open.clone(),
+            Arc::new(Mutex::new(auto)),
+            Box::new(move || InputNow {
+                idle_s: i.load(Ordering::Acquire) as f64 / 1000.0,
+                locked: sc.load(Ordering::Acquire) & 2 != 0,
+                display_off: sc.load(Ordering::Acquire) & 1 != 0,
+            }),
+            Arc::new(move || {
+                c.fetch_add(1, Ordering::AcqRel);
+            }),
+        );
+        driver.on_end = Arc::new(move |m| lock(&en).push(m));
         Drive {
-            driver: Driver::new(
-                r.tracker,
-                open.clone(),
-                Arc::new(Mutex::new(auto)),
-                Box::new(move || InputNow {
-                    idle_s: i.load(Ordering::Acquire) as f64 / 1000.0,
-                    locked: false,
-                }),
-                Arc::new(move || {
-                    c.fetch_add(1, Ordering::AcqRel);
-                }),
-            ),
+            driver,
             store: r.store,
             open,
             changes,
             idle_ms,
+            screen,
+            ended,
         }
+    }
+
+    fn events(d: &Drive) -> Vec<(i64, EventKind)> {
+        lock(&d.store)
+            .events_between(i64::MIN, i64::MAX)
+            .expect("events")
+            .into_iter()
+            .map(|e| (e.ts_ms, e.kind))
+            .collect()
+    }
+
+    /// A manual session opened at `T0` in a fresh drive.
+    fn manual(script: Vec<Sample>) -> (Drive, SessionId) {
+        let d = drive(script, None);
+        let id = lock(&d.store).start_session(T0).expect("start");
+        *lock(&d.open) = Some(SessionMeta {
+            id,
+            started_at_ms: T0,
+            ended_at_ms: None,
+        });
+        (d, id)
+    }
+
+    const OFF: u32 = 1;
+    const LOCKED: u32 = 2;
+
+    #[test]
+    fn screen_off_stores_no_samples_and_records_both_transitions() {
+        let (mut d, id) = manual(script());
+        assert_eq!(d.driver.step(T0), Some(1000));
+        d.screen.store(OFF, Ordering::Release);
+        assert_eq!(
+            d.driver.step(T0 + 1_000),
+            Some(OFF_POLL_MS),
+            "polls every 2s"
+        );
+        assert_eq!(d.driver.step(T0 + 3_000), Some(OFF_POLL_MS));
+        assert_eq!(d.driver.step(T0 + 5_000), Some(OFF_POLL_MS));
+        assert_eq!(
+            lock(&d.store).samples(id).expect("samples").len(),
+            1,
+            "nothing stored while off"
+        );
+        d.screen.store(0, Ordering::Release);
+        assert_eq!(d.driver.step(T0 + 7_000), Some(1000));
+        let samples = lock(&d.store).samples(id).expect("samples");
+        assert_eq!(samples.len(), 2);
+        assert_eq!(samples[1].ts_ms, T0 + 7_000, "sampling resumes at once");
+        assert_eq!(
+            events(&d),
+            [
+                (T0 + 1_000, EventKind::ScreenOff),
+                (T0 + 7_000, EventKind::ScreenOn)
+            ]
+        );
+    }
+
+    #[test]
+    fn the_view_shows_the_pause_as_screen_off() {
+        let (mut d, id) = manual(script());
+        for k in 0..10 {
+            d.driver.step(T0 + k * 1000);
+        }
+        d.screen.store(LOCKED, Ordering::Release);
+        for k in 0..30 {
+            d.driver.step(T0 + 10_000 + k * 2000);
+        }
+        d.screen.store(0, Ordering::Release);
+        for k in 0..5 {
+            d.driver.step(T0 + 70_000 + k * 1000);
+        }
+        let samples = lock(&d.store).samples(id).expect("samples");
+        let events = lock(&d.store).events_between(T0, T0 + 100_000).expect("ev");
+        let v = crate::views::build_view_with(
+            Range::Session { id },
+            &samples,
+            &events,
+            &Config::default(),
+            timewent_core::Lang::En,
+        );
+        assert_eq!(
+            (v.total_ms, v.screen_off_ms, v.away_ms),
+            (15_000, 60_000, 0)
+        );
+        assert!(v
+            .segments
+            .iter()
+            .any(|s| s.kind == timewent_core::SegmentKind::ScreenOff));
+    }
+
+    #[test]
+    fn a_locked_sample_is_not_stored_and_counts_as_locking() {
+        let mut locked = code(0, "p", "f");
+        locked.locked = true;
+        let (mut d, id) = manual(vec![code(0, "p", "f"), locked]);
+        d.driver.step(T0);
+        assert_eq!(d.driver.step(T0 + 1_000), Some(OFF_POLL_MS));
+        assert_eq!(lock(&d.store).samples(id).expect("samples").len(), 1);
+        assert_eq!(events(&d), [(T0 + 1_000, EventKind::Locked)]);
+    }
+
+    #[test]
+    fn a_sleep_is_recorded_from_the_two_clocks() {
+        let (mut d, _) = manual(script());
+        d.driver.step_at(T0, Some(10_000));
+        d.driver.step_at(T0 + 1_000, Some(11_000));
+        // The monotonic clock moved 1s, the wall clock an hour: 59m59s asleep.
+        d.driver.step_at(T0 + 3_601_000, Some(12_000));
+        assert_eq!(
+            events(&d),
+            [
+                (T0 + 2_000, EventKind::Sleep),
+                (T0 + 3_601_000, EventKind::Wake)
+            ]
+        );
+        // A late tick is not a sleep.
+        d.driver.step_at(T0 + 3_605_000, Some(16_000));
+        assert_eq!(events(&d).len(), 2);
+    }
+
+    #[test]
+    fn auto_mode_keeps_the_session_over_a_short_screen_off() {
+        let mut d = drive(script(), AUTO);
+        d.idle_ms.store(0, Ordering::Release);
+        assert_eq!(d.driver.step(T0), Some(0));
+        d.driver.step(T0);
+        d.screen.store(OFF, Ordering::Release);
+        d.driver.step(T0 + 1_000);
+        d.driver.step(T0 + 600_000);
+        d.screen.store(0, Ordering::Release);
+        assert_eq!(d.driver.step(T0 + 602_000), Some(1000));
+        assert_eq!(sessions(&d).len(), 2, "the rig's and one auto session");
+        assert!(lock(&d.open).is_some());
+        assert!(lock(&d.ended).is_empty());
+    }
+
+    #[test]
+    fn auto_mode_splits_a_long_screen_off_where_it_went_off() {
+        let mut d = drive(script(), AUTO);
+        d.idle_ms.store(0, Ordering::Release);
+        d.driver.step(T0);
+        d.driver.step(T0);
+        d.screen.store(OFF | LOCKED, Ordering::Release);
+        assert_eq!(d.driver.step(T0 + 1_000), Some(OFF_POLL_MS));
+        assert_eq!(d.driver.step(T0 + 1_801_000), Some(WAIT_MS));
+        assert!(lock(&d.open).is_none());
+        let ended = lock(&d.ended).clone();
+        assert_eq!(ended.len(), 1, "the export hook hears about it");
+        assert_eq!(ended[0].ended_at_ms, Some(T0 + 1_000));
+        assert_eq!(sessions(&d)[1].ended_at_ms, Some(T0 + 1_000));
+    }
+
+    #[test]
+    fn auto_mode_splits_when_the_mac_slept_while_the_screen_was_off() {
+        let mut d = drive(script(), AUTO);
+        d.idle_ms.store(0, Ordering::Release);
+        d.driver.step_at(T0, Some(0));
+        d.driver.step_at(T0, Some(0));
+        d.screen.store(OFF, Ordering::Release);
+        d.driver.step_at(T0 + 1_000, Some(1_000));
+        // Slept ten minutes, woke, screen back.
+        d.screen.store(0, Ordering::Release);
+        assert_eq!(d.driver.step_at(T0 + 603_000, Some(3_000)), Some(1000));
+        let s = sessions(&d);
+        assert_eq!(s.len(), 3, "the rig's, the one that slept, the new one");
+        assert_eq!(
+            s[1].ended_at_ms,
+            Some(T0 + 1_000),
+            "ends at its last sample + poll"
+        );
+        assert_eq!(lock(&d.ended).len(), 1);
     }
 
     const AUTO: Option<AutoCfg> = Some(AutoCfg {
@@ -602,6 +908,7 @@ mod tests {
             Box::new(|| InputNow {
                 idle_s: 0.0,
                 locked: false,
+                display_off: false,
             }),
             Arc::new(|| {}),
         );

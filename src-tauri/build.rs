@@ -23,6 +23,11 @@ const COMMANDS: &[&str] = &[
     "delete_session",
     "export_json_string",
     "copy_json",
+    "export_status",
+    "pick_folder",
+    "check_update",
+    "install_update",
+    "open_url",
 ];
 
 fn main() {

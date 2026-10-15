@@ -33,8 +33,8 @@ pub(crate) struct Run {
     end_ms: i64,
     active_ms: i64,
     passive_ms: i64,
-    /// Part of `passive_ms` while media held the display awake.
-    media_ms: i64,
+    /// Watching: media / a call held the display awake with no input.
+    watching_ms: i64,
     details: BTreeMap<String, i64>,
     interruptions: Vec<Interruption>,
     absorbed: Vec<Evidence>,
@@ -70,7 +70,7 @@ impl Run {
             end_ms: start_ms,
             active_ms: 0,
             passive_ms: 0,
-            media_ms: 0,
+            watching_ms: 0,
             details: BTreeMap::new(),
             interruptions: Vec::new(),
             absorbed: Vec::new(),
@@ -107,12 +107,8 @@ impl Run {
         self.own_ms += weight_ms;
         match presence {
             Presence::Active => self.active_ms += weight_ms,
-            Presence::Passive => {
-                self.passive_ms += weight_ms;
-                if sample.media_active {
-                    self.media_ms += weight_ms;
-                }
-            }
+            Presence::Passive => self.passive_ms += weight_ms,
+            Presence::Watching => self.watching_ms += weight_ms,
             Presence::Away if sample.locked => self.locked = true,
             Presence::Away => self.max_idle_s = self.max_idle_s.max(sample.idle.min_s()),
         }
@@ -129,7 +125,7 @@ impl Run {
         self.end_ms = self.end_ms.max(t.end_ms);
         self.active_ms += t.active_ms;
         self.passive_ms += t.passive_ms;
-        self.media_ms += t.media_ms;
+        self.watching_ms += t.watching_ms;
         self.absorbed.push(if t.is_passthrough {
             Evidence::AbsorbedPassthrough {
                 label: t.label.clone(),
@@ -162,7 +158,7 @@ impl Run {
         self.end_ms = next.end_ms;
         self.active_ms += next.active_ms;
         self.passive_ms += next.passive_ms;
-        self.media_ms += next.media_ms;
+        self.watching_ms += next.watching_ms;
         for (detail, ms) in next.details {
             *self.details.entry(detail).or_insert(0) += ms;
         }
@@ -220,8 +216,10 @@ impl Run {
                 threshold_s: i64::from(config.passive_after_s),
             });
         }
-        if self.media_ms > 0 {
-            evidence.push(Evidence::MediaPassive { ms: self.media_ms });
+        if self.watching_ms > 0 {
+            evidence.push(Evidence::Watching {
+                ms: self.watching_ms,
+            });
         }
 
         let details = sorted_details(self.details);
@@ -279,6 +277,7 @@ impl Run {
             kind,
             active_ms: self.active_ms,
             passive_ms: self.passive_ms,
+            watching_ms: self.watching_ms,
             details,
             interruptions: self.interruptions,
             evidence,

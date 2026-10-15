@@ -8,7 +8,8 @@ use crate::activity::{prepare, Member};
 use crate::attribute::{self, Match, Projects};
 use crate::config::Config;
 use crate::context::{Category, Context};
-use crate::presence::classify_presence;
+use crate::events::{Event, Offline};
+use crate::presence::classify_presence_ending;
 use crate::run::{absorb_transients, group_runs};
 use crate::sample::Sample;
 
@@ -18,11 +19,15 @@ pub struct Segment {
     pub end_ms: i64,
     pub key: String,
     pub label: String,
-    /// `None` for away and gap segments.
+    /// `None` for away, gap, screen-off and asleep segments.
     pub category: Option<Category>,
     pub kind: SegmentKind,
     pub active_ms: i64,
+    /// Reading: no input for a while, no media (DESIGN §4).
     pub passive_ms: i64,
+    /// Watching: media or a call held the display awake while there was no input (DESIGN §4).
+    #[serde(default)]
+    pub watching_ms: i64,
     /// Files / pages of the host context, sorted by `ms` desc then `detail` asc.
     pub details: Vec<DetailTime>,
     /// Absorbed transient runs, chronological.
@@ -73,12 +78,27 @@ impl Segment {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum SegmentKind {
     Focus,
     Glance,
     Away,
+    /// Not tracked: no samples and nothing explains why.
     Gap,
+    /// The screen was off or locked: recording paused (DESIGN §6.1).
+    ScreenOff,
+    /// The Mac was asleep.
+    Asleep,
+}
+
+impl SegmentKind {
+    /// No samples behind it: a gap, screen off or asleep. Never in-use, never away.
+    pub fn is_offline(self) -> bool {
+        matches!(
+            self,
+            SegmentKind::Gap | SegmentKind::ScreenOff | SegmentKind::Asleep
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,15 +150,25 @@ pub enum Evidence {
         threshold_s: i64,
     },
     Locked,
+    /// Reading that ended where the screen went off or locked: away from its start.
+    ScreenWentOff,
     PassiveTime {
         ms: i64,
         threshold_s: i64,
     },
-    /// Passive time while media/a call held the display awake: kept passive, never away.
-    MediaPassive {
+    /// Watching time: media or a call held the display awake with no input; never away.
+    Watching {
         ms: i64,
     },
     Gap {
+        ms: i64,
+    },
+    /// The screen was off or locked; nothing was recorded.
+    ScreenOff {
+        ms: i64,
+    },
+    /// The Mac was asleep.
+    Asleep {
         ms: i64,
     },
     /// Directly tied to a project: a repo URL, a window title, or localhost beside code.
@@ -166,12 +196,20 @@ pub const CODE_KEY_PREFIX: &str = "code:";
 /// timeline and counts as in-use time, but `summarize` never makes it a row.
 pub const PASSTHROUGH_KEY_PREFIX: &str = "pass:";
 const GAP_KEY: &str = "gap";
+pub(crate) const SCREEN_OFF_KEY: &str = "screen_off";
+pub(crate) const ASLEEP_KEY: &str = "asleep";
 
 /// Deterministic segmentation of samples sorted by `ts_ms`.
 ///
 /// Each sample stands for the time until the next sample, or `poll_interval_ms` when it is
 /// the last one before a gap or the end. Segments therefore tile the tracked time exactly.
 pub fn segment(samples: &[Sample], config: &Config) -> Vec<Segment> {
+    segment_with_events(samples, &[], config)
+}
+
+/// [`segment`] with the screen / power events of the same time span (DESIGN §6.1): holes the
+/// events explain become `screen_off` / `asleep` segments instead of gaps.
+pub fn segment_with_events(samples: &[Sample], events: &[Event], config: &Config) -> Vec<Segment> {
     let (contexts, members): (Vec<Context>, Vec<Option<Member>>) =
         samples.iter().map(|s| prepare(s, config)).unzip();
     let projects = Projects::known(samples, &contexts, &members);
@@ -181,7 +219,10 @@ pub fn segment(samples: &[Sample], config: &Config) -> Vec<Segment> {
         .zip(&members)
         .map(|((s, c), m)| projects.match_of(s, c, m.as_ref(), config))
         .collect();
-    segment_prepared(samples, &contexts, &members, &matches, &projects, config)
+    let offline = Offline::from_events(events);
+    segment_prepared(
+        samples, &contexts, &members, &matches, &projects, &offline, config,
+    )
 }
 
 /// `segment` for a stream that only grows (a live session): the per-sample work — context
@@ -195,6 +236,8 @@ pub struct Segmenter {
     members: Vec<Option<Member>>,
     matches: Vec<Match>,
     projects: Projects,
+    events: Vec<Event>,
+    offline: Offline,
 }
 
 impl Segmenter {
@@ -206,7 +249,27 @@ impl Segmenter {
             members: Vec::new(),
             matches: Vec::new(),
             projects: Projects::default(),
+            events: Vec::new(),
+            offline: Offline::default(),
         }
+    }
+
+    /// Adds screen / power events (any order, duplicates ignored); `segments()` then equals
+    /// `segment_with_events(samples(), events(), config)`.
+    pub fn push_events(&mut self, events: impl IntoIterator<Item = Event>) {
+        let before = self.events.len();
+        for e in events {
+            if !self.events.contains(&e) {
+                self.events.push(e);
+            }
+        }
+        if self.events.len() != before {
+            self.offline = Offline::from_events(&self.events);
+        }
+    }
+
+    pub fn events(&self) -> &[Event] {
+        &self.events
     }
 
     /// Appends a sample (`ts_ms` not before the last one).
@@ -250,6 +313,7 @@ impl Segmenter {
             &self.members,
             &self.matches,
             &self.projects,
+            &self.offline,
             &self.config,
         )
     }
@@ -261,9 +325,22 @@ fn segment_prepared(
     members: &[Option<Member>],
     matches: &[Match],
     projects: &Projects,
+    offline: &Offline,
     config: &Config,
 ) -> Vec<Segment> {
-    let presence = classify_presence(samples, config);
+    // Which blocks end where the screen went off or locked (DESIGN §4 backdating).
+    let ends_off: Vec<bool> = (0..samples.len())
+        .map(|i| {
+            !offline.is_empty()
+                && samples.get(i + 1).is_some_and(|next| {
+                    config.is_gap(samples[i].ts_ms, next.ts_ms)
+                        && hole(offline, samples[i].ts_ms, next.ts_ms, config)
+                            .first()
+                            .is_some_and(|p| p.2 == SegmentKind::ScreenOff)
+                })
+        })
+        .collect();
+    let presence = classify_presence_ending(samples, &ends_off, config);
     let mut out = Vec::new();
     let mut block_start = 0;
     for i in 1..=samples.len() {
@@ -287,11 +364,22 @@ fn segment_prepared(
                 .into_iter()
                 .map(|r| r.finish(config)),
         );
+        if ends_off[i - 1] {
+            if let Some(last) = out.last_mut().filter(|s| s.kind == SegmentKind::Away) {
+                if !last
+                    .evidence
+                    .iter()
+                    .any(|e| matches!(e, Evidence::IdleAway { .. } | Evidence::Locked))
+                {
+                    last.evidence.push(Evidence::ScreenWentOff);
+                }
+            }
+        }
         if i < samples.len() {
-            out.extend(gap_segment(
-                samples[i - 1].ts_ms + config.poll_ms(),
-                samples[i].ts_ms,
-            ));
+            for (start, end, kind) in hole(offline, samples[i - 1].ts_ms, samples[i].ts_ms, config)
+            {
+                out.push(offline_segment(start, end, kind));
+            }
         }
         block_start = i;
     }
@@ -300,26 +388,42 @@ fn segment_prepared(
     out
 }
 
-/// Missing time between two blocks. Nothing to emit if the poll interval already covers it.
-fn gap_segment(start_ms: i64, end_ms: i64) -> Option<Segment> {
-    (end_ms > start_ms).then(|| Segment {
+/// The missing time between the last sample of a block (at `last_ts`) and the first of the
+/// next (at `next_ts`), as pieces. Nothing if the poll interval already covers it.
+fn hole(
+    offline: &Offline,
+    last_ts: i64,
+    next_ts: i64,
+    config: &Config,
+) -> Vec<(i64, i64, SegmentKind)> {
+    let max_sliver = i64::from(config.gap_after_s) * 1000;
+    offline.split(last_ts + config.poll_ms(), next_ts, max_sliver)
+}
+
+fn offline_segment(start_ms: i64, end_ms: i64, kind: SegmentKind) -> Segment {
+    let ms = end_ms - start_ms;
+    let (key, label, evidence) = match kind {
+        SegmentKind::ScreenOff => (SCREEN_OFF_KEY, "screen off", Evidence::ScreenOff { ms }),
+        SegmentKind::Asleep => (ASLEEP_KEY, "asleep", Evidence::Asleep { ms }),
+        _ => (GAP_KEY, GAP_KEY, Evidence::Gap { ms }),
+    };
+    Segment {
         start_ms,
         end_ms,
-        key: GAP_KEY.into(),
-        label: GAP_KEY.into(),
+        key: key.into(),
+        label: label.into(),
         category: None,
-        kind: SegmentKind::Gap,
+        kind,
         active_ms: 0,
         passive_ms: 0,
+        watching_ms: 0,
         details: Vec::new(),
         interruptions: Vec::new(),
-        evidence: vec![Evidence::Gap {
-            ms: end_ms - start_ms,
-        }],
+        evidence: vec![evidence],
         project: None,
         members: Vec::new(),
         listening: Vec::new(),
-    })
+    }
 }
 
 /// Most time first; ties alphabetical so output is deterministic.
@@ -1135,7 +1239,7 @@ mod tests {
     }
 
     #[test]
-    fn watching_with_no_input_is_passive_with_media_evidence() {
+    fn watching_with_no_input_is_watching_with_its_own_evidence() {
         let mut samples = seq(0, &[("A", 20)]);
         // 300s on A with no input while a video plays; idle climbs from 1s to 300s.
         samples.extend((0..300).map(|i| Sample {
@@ -1146,18 +1250,147 @@ mod tests {
         assert_eq!(shape(&segs), vec![("app:A", Focus, 0, 320_000)]);
         // idle < 45s is still active: 20s typing + 44 quiet seconds.
         assert_eq!(segs[0].active_ms, 64_000);
-        assert_eq!(segs[0].passive_ms, 256_000);
+        assert_eq!((segs[0].passive_ms, segs[0].watching_ms), (0, 256_000));
+        assert_eq!(segs[0].evidence, vec![Evidence::Watching { ms: 256_000 }]);
+        let summary = crate::summary::summarize(&segs);
+        assert_eq!((summary.away_ms, summary.watching_ms), (0, 256_000));
+    }
+
+    use crate::events::{Event, EventKind};
+
+    fn ev(ts_ms: i64, kind: EventKind) -> Event {
+        Event { ts_ms, kind }
+    }
+
+    #[test]
+    fn a_hole_bounded_by_screen_off_and_on_is_screen_off_not_a_gap() {
+        let mut samples = seq(0, &[("A", 20)]);
+        samples.extend(seq(620_000, &[("A", 20)]));
+        let events = [
+            ev(20_000, EventKind::ScreenOff),
+            ev(620_000, EventKind::ScreenOn),
+        ];
+        let segs = segment_with_events(&samples, &events, &cfg());
+        assert_chronological_tiling(&segs);
         assert_eq!(
-            segs[0].evidence,
+            shape(&segs),
             vec![
-                Evidence::PassiveTime {
-                    ms: 256_000,
-                    threshold_s: 45
-                },
-                Evidence::MediaPassive { ms: 256_000 },
+                ("app:A", Focus, 0, 20_000),
+                ("screen_off", ScreenOff, 20_000, 620_000),
+                ("app:A", Focus, 620_000, 640_000),
             ]
         );
-        assert_eq!(crate::summary::summarize(&segs).away_ms, 0);
+        assert_eq!(segs[1].label, "screen off");
+        assert_eq!(segs[1].category, None);
+        assert_eq!(segs[1].evidence, vec![Evidence::ScreenOff { ms: 600_000 }]);
+        let summary = crate::summary::summarize(&segs);
+        assert_eq!(
+            (summary.total_ms, summary.away_ms, summary.screen_off_ms),
+            (40_000, 0, 600_000),
+            "neither in use nor away"
+        );
+    }
+
+    #[test]
+    fn sleep_inside_the_screen_off_is_asleep() {
+        let mut samples = seq(0, &[("A", 20)]);
+        samples.extend(seq(3_700_000, &[("A", 20)]));
+        let events = [
+            ev(20_000, EventKind::Locked),
+            ev(80_000, EventKind::Sleep),
+            ev(3_680_000, EventKind::Wake),
+            ev(3_700_000, EventKind::Unlocked),
+        ];
+        let segs = segment_with_events(&samples, &events, &cfg());
+        assert_chronological_tiling(&segs);
+        assert_eq!(
+            shape(&segs)[1..4],
+            [
+                ("screen_off", ScreenOff, 20_000, 80_000),
+                ("asleep", Asleep, 80_000, 3_680_000),
+                ("screen_off", ScreenOff, 3_680_000, 3_700_000),
+            ]
+        );
+        let summary = crate::summary::summarize(&segs);
+        assert_eq!(
+            (summary.screen_off_ms, summary.asleep_ms),
+            (80_000, 3_600_000)
+        );
+        assert_eq!(
+            (summary.longest_focus_ms, summary.switches),
+            (20_000, 0),
+            "an offline stretch breaks focus like a gap"
+        );
+    }
+
+    #[test]
+    fn a_hole_without_events_stays_a_gap() {
+        let mut samples = seq(0, &[("A", 20)]);
+        samples.extend(seq(620_000, &[("A", 20)]));
+        let unrelated = [ev(1_000_000, EventKind::ScreenOff)];
+        let segs = segment_with_events(&samples, &unrelated, &cfg());
+        assert_eq!(shape(&segs)[1], ("gap", Gap, 20_000, 620_000));
+    }
+
+    #[test]
+    fn reading_right_before_the_screen_went_off_becomes_away() {
+        let mut idle = vec![0.0; 10];
+        idle.extend((50..80).map(f64::from)); // 30s reading, then the screen goes off
+        let mut samples = idles(0, "A", &idle);
+        samples.extend(seq(600_000, &[("A", 10)]));
+        let events = [
+            ev(40_000, EventKind::ScreenOff),
+            ev(600_000, EventKind::ScreenOn),
+        ];
+        let segs = segment_with_events(&samples, &events, &cfg());
+        assert_eq!(
+            shape(&segs),
+            vec![
+                ("app:A", Focus, 0, 10_000),
+                ("away", Away, 10_000, 40_000),
+                ("screen_off", ScreenOff, 40_000, 600_000),
+                ("app:A", Focus, 600_000, 610_000),
+            ]
+        );
+        assert_eq!(segs[1].evidence, vec![Evidence::ScreenWentOff]);
+    }
+
+    #[test]
+    fn the_segmenter_with_events_equals_a_full_derivation() {
+        let mut samples = seq(0, &[("A", 20)]);
+        samples.extend(seq(620_000, &[("B", 20)]));
+        let events = vec![
+            ev(20_000, EventKind::ScreenOff),
+            ev(620_000, EventKind::ScreenOn),
+        ];
+        let mut live = Segmenter::new(cfg());
+        for s in &samples[..20] {
+            live.push(s.clone());
+        }
+        live.push_events(events.clone());
+        for s in &samples[20..] {
+            live.push(s.clone());
+        }
+        live.push_events(events.clone()); // duplicates are ignored
+        assert_eq!(live.events().len(), 2);
+        assert_eq!(
+            live.segments(),
+            segment_with_events(&samples, &events, &cfg())
+        );
+    }
+
+    #[test]
+    fn offline_kinds_serialize_as_snake_case() {
+        assert_eq!(
+            serde_json::to_value(ScreenOff).expect("json"),
+            serde_json::json!("screen_off")
+        );
+        assert_eq!(
+            serde_json::to_value(Asleep).expect("json"),
+            serde_json::json!("asleep")
+        );
+        assert!(Gap.is_offline() && ScreenOff.is_offline() && Asleep.is_offline());
+        assert!(!Away.is_offline() && !Focus.is_offline());
     }
 
     #[test]

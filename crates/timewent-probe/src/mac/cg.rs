@@ -2,7 +2,8 @@
 
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFRetained, CFString, CFType};
 use objc2_core_graphics::{
-    CGEventSource, CGEventSourceStateID, CGEventType, CGSessionCopyCurrentDictionary,
+    CGDisplayIsAsleep, CGEventSource, CGEventSourceStateID, CGEventType, CGMainDisplayID,
+    CGSessionCopyCurrentDictionary,
 };
 use timewent_core::Idle;
 
@@ -32,4 +33,10 @@ pub(super) fn session_locked() -> bool {
     dict.get(&CFString::from_static_str("CGSSessionScreenIsLocked"))
         .and_then(|v| v.downcast::<CFBoolean>().ok())
         .is_some_and(|b| b.as_bool())
+}
+
+/// The main display is asleep (display sleep, `pmset displaysleepnow`, lid closed on a
+/// laptop without an external screen). No permission needed.
+pub(super) fn main_display_asleep() -> bool {
+    CGDisplayIsAsleep(CGMainDisplayID())
 }

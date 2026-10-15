@@ -2,6 +2,7 @@
 import { asciiBar, formatShare } from './bar'
 import { lang, t } from './i18n'
 import { clockRange, clockTime, formatClockShort, formatCompact, formatDuration, formatLong } from './format'
+import { rangeIncludesNow } from './ranges'
 import { segmentTone, type Tone } from './tape'
 import type { Category, Layout, Presence, Range, Row, RowKind, SessionMeta, Status, View } from './types'
 
@@ -71,6 +72,9 @@ export function whereSummary(
   }
 }
 
+/** One time column for every row (each row is its own grid): at least 7ch, wider for long ranges. */
+export const timeColumnCh = (rows: readonly { time: string }[]): number => Math.max(7, ...rows.map((r) => [...r.time].length))
+
 export type HowLine = {
   kind: 'away' | 'listen'
   key: string // dim key column (~7ch)
@@ -103,11 +107,10 @@ export function howLines(v: View): HowLine[] {
 export const autoHint = (splitAfterS: number): string => t('auto_hint', { d: formatCompact(splitAfterS * 1000) })
 
 /** The row to light green: the current context, only if this range contains the running session. */
-export function liveKey(st: Status | null, range: Range): string | null {
+export function liveKey(st: Status | null, range: Range, nowMs = Date.now()): string | null {
   const c = st?.current
   if (!st?.tracking || !c || c.presence === 'away' || isPassthrough(c.key)) return null
-  if (range.kind === 'session' && range.id !== st.session_id) return null
-  return c.key
+  return rangeIncludesNow(range, st, nowMs) ? c.key : null
 }
 
 /** One recent-activity row, in reading order: what → when → how long. */
@@ -125,8 +128,10 @@ export type ActivityItem = {
 export function recentActivity(view: View): ActivityItem[] {
   const items: ActivityItem[] = view.segments.map((s, index) => {
     const top = s.details[0]?.detail
-    // gaps: sleep, app closed, between sessions — say so honestly; away arrives labelled "away"
-    const what = s.kind === 'gap' ? t('not_tracked') : top ? `${s.label} / ${top}` : s.label
+    // gaps: sleep, app closed, between sessions — say so honestly; away arrives labelled "away".
+    // PLAN §24.1: screen off / asleep are named by kind (their data label is english)
+    const what =
+      s.kind === 'gap' ? t('not_tracked') : s.kind === 'screen_off' || s.kind === 'asleep' ? t(s.kind) : top ? `${s.label} / ${top}` : s.label
     return {
       what: s.kind === 'glance' ? `${what} · ${t('glance')}` : what,
       when: clockRange(s.start_ms, s.end_ms),
@@ -202,7 +207,9 @@ export function pillModel(
   }
   // DESIGN §11.1: a project or activity names the line; the app/site moves to line 2
   const title = c.project ?? c.label
-  const second = (c.project ? distinctDetail(title, c.label) : null) ?? distinctDetail(title, c.detail)
+  // PLAN §24.2: while watching, line 2 says so (`Watching` / `In a call`) instead of the detail
+  const watching = c.presence === 'watching' ? t(c.watching_label === 'call' ? 'in_call' : 'watching') : null
+  const second = watching ?? (c.project ? distinctDetail(title, c.label) : null) ?? distinctDetail(title, c.detail)
   return {
     tone: c.presence,
     title,
@@ -215,9 +222,8 @@ export function pillModel(
 }
 
 /** Tracking and the range contains the running session → the tape's last cell is "now". */
-export function rangeIsLive(st: Status | null, range: Range): boolean {
-  if (!st?.tracking) return false
-  return range.kind !== 'session' || range.id === st.session_id
+export function rangeIsLive(st: Status | null, range: Range, nowMs = Date.now()): boolean {
+  return rangeIncludesNow(range, st, nowMs)
 }
 
 export type TrackButton = { text: string; title: string; kind: 'primary' | 'neutral' }
@@ -270,9 +276,6 @@ export function moreToggle(s: WhereSummary, showingAll: boolean): string | null 
   return showingAll && s.rows.length > 5 ? t('show_less') : null
 }
 
-/** File-name friendly range name (export). */
-export const rangeKey = (r: Range): string => (r.kind === 'session' ? `session-${r.id}` : r.kind)
-
 export type TabId = 'session' | 'today' | 'week'
 export type RangeTab = { id: TabId; text: string; title: string; selected: boolean; disabled: boolean }
 
@@ -296,13 +299,20 @@ export function rangeTabs(effective: Range, hasSession: boolean, noneSelected = 
 /** The range a tab selects; `null` = follow the latest session. */
 export const tabRange = (id: TabId): Range | null => (id === 'session' ? null : { kind: id })
 
-/** "In use" = active + passive (reading). Away and gaps never count. */
-export const inUseMs = (v: View): number => v.active_ms + v.passive_ms
+/** "In use" = active + passive (reading) + watching (PLAN §24.2). Away, gaps, screen off and asleep never count. */
+export const inUseMs = (v: View): number => v.active_ms + v.passive_ms + (v.watching_ms ?? 0)
 
 export function inUseTitle(v: View): string {
   const a = formatDuration(v.active_ms)
   const r = formatDuration(v.passive_ms)
-  const head = v.away_ms > 0 ? t('in_use_title_away', { a, r, w: formatDuration(v.away_ms) }) : t('in_use_title', { a, r })
+  const w = formatDuration(v.away_ms)
+  const watch = v.watching_ms ?? 0
+  const head =
+    watch > 0
+      ? t(v.away_ms > 0 ? 'in_use_title_w_away' : 'in_use_title_w', { a, r, v: formatDuration(watch), w })
+      : v.away_ms > 0
+        ? t('in_use_title_away', { a, r, w })
+        : t('in_use_title', { a, r })
   // every kind of time with its share (DESIGN §8.3) — on its own line, the panel doesn't show them
   const kinds = v.categories.map((c) => `${t(CATEGORY_KEY[c.category])} ${formatShare(c.share)}`).join(' · ')
   // DESIGN §8.5: in use, but credited to no row — say so, or the visible shares look short

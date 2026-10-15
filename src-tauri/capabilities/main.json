@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "Exactly what the ui calls: the timewent commands, the `peek` event, window sizing/dragging/visibility, and the export save dialog.",
+  "description": "Exactly what the ui calls: the timewent commands, the `peek` event, window sizing/dragging/visibility, the export save dialog and the auto-save folder picker.",
   "windows": [
     "main"
   ],
@@ -28,12 +28,18 @@
     "allow-resize-window",
     "allow-sessions-overview",
     "allow-delete-session",
+    "allow-export-status",
+    "allow-pick-folder",
+    "allow-check-update",
+    "allow-install-update",
+    "allow-open-url",
     "core:window:allow-start-dragging",
     "core:window:allow-show",
     "core:window:allow-hide",
     "core:window:allow-set-focus",
     "core:event:allow-listen",
     "core:event:allow-unlisten",
-    "dialog:allow-save"
+    "dialog:allow-save",
+    "dialog:allow-open"
   ]
 }

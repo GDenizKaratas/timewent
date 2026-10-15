@@ -85,6 +85,8 @@ pub(crate) fn line(evidence: &Evidence, lang: Lang) -> String {
         ) => format!("uzakta: {idle_run_s}sn boyunca giriş yok (eşik {threshold_s}sn)"),
         (Lang::En, Evidence::Locked) => "away: screen locked".to_string(),
         (Lang::Tr, Evidence::Locked) => "uzakta: ekran kilitli".to_string(),
+        (Lang::En, Evidence::ScreenWentOff) => "away: then the screen went off".to_string(),
+        (Lang::Tr, Evidence::ScreenWentOff) => "uzakta: ardından ekran kapandı".to_string(),
         (Lang::En, Evidence::PassiveTime { ms, threshold_s }) => format!(
             "passive {} — idle ≥ {threshold_s}s, kept as reading",
             d(*ms)
@@ -92,14 +94,20 @@ pub(crate) fn line(evidence: &Evidence, lang: Lang) -> String {
         (Lang::Tr, Evidence::PassiveTime { ms, threshold_s }) => {
             format!("pasif {} — {threshold_s}sn+ boşta, okuma sayıldı", d(*ms))
         }
-        (Lang::En, Evidence::MediaPassive { ms }) => format!(
-            "kept as passive {} — media/meeting kept the display awake",
-            d(*ms)
-        ),
-        (Lang::Tr, Evidence::MediaPassive { ms }) => format!(
-            "{} pasif sayıldı — video/toplantı ekranı açık tuttu",
-            d(*ms)
-        ),
+        (Lang::En, Evidence::Watching { ms }) => {
+            format!("watching {} — video playing, no input needed", d(*ms))
+        }
+        (Lang::Tr, Evidence::Watching { ms }) => {
+            format!("izleniyor {} — video oynuyor, giriş gerekmez", d(*ms))
+        }
+        (Lang::En, Evidence::ScreenOff { ms }) => {
+            format!("screen off {} — recording paused", d(*ms))
+        }
+        (Lang::Tr, Evidence::ScreenOff { ms }) => format!("ekran kapalı {} — kayıt durdu", d(*ms)),
+        (Lang::En, Evidence::Asleep { ms }) => format!("asleep {} — the Mac was sleeping", d(*ms)),
+        (Lang::Tr, Evidence::Asleep { ms }) => {
+            format!("uykuda {} — Mac uyku modundaydı", d(*ms))
+        }
         (Lang::En, Evidence::ProjectMatch { project, via }) => {
             format!("{via} matched project {project}")
         }
@@ -202,6 +210,7 @@ mod tests {
             kind: SegmentKind::Focus,
             active_ms: 0,
             passive_ms: 0,
+            watching_ms: 0,
             details: vec![],
             interruptions: vec![],
             evidence,
@@ -249,10 +258,26 @@ mod tests {
     }
 
     #[test]
-    fn media_passive_says_the_display_was_kept_awake() {
+    fn watching_says_no_input_was_needed() {
         assert_eq!(
-            line(Evidence::MediaPassive { ms: 360_000 }),
-            "kept as passive 6m00s — media/meeting kept the display awake"
+            line(Evidence::Watching { ms: 360_000 }),
+            "watching 6m00s — video playing, no input needed"
+        );
+    }
+
+    #[test]
+    fn screen_off_says_recording_paused() {
+        assert_eq!(
+            line(Evidence::ScreenOff { ms: 2_520_000 }),
+            "screen off 42m00s — recording paused"
+        );
+    }
+
+    #[test]
+    fn asleep_says_the_mac_was_sleeping() {
+        assert_eq!(
+            line(Evidence::Asleep { ms: 3_723_000 }),
+            "asleep 1h02m03s — the Mac was sleeping"
         );
     }
 
@@ -303,6 +328,14 @@ mod tests {
     #[test]
     fn locked_says_screen_locked() {
         assert_eq!(line(Evidence::Locked), "away: screen locked");
+    }
+
+    #[test]
+    fn screen_went_off_says_so() {
+        assert_eq!(
+            line(Evidence::ScreenWentOff),
+            "away: then the screen went off"
+        );
     }
 
     #[test]
@@ -408,6 +441,7 @@ mod tests {
                     "timewent 1dk 35sn — ara uygulama, hiçbir etkinliğe yazılmadı",
                 ),
                 (Evidence::Locked, "uzakta: ekran kilitli"),
+                (Evidence::ScreenWentOff, "uzakta: ardından ekran kapandı"),
                 (
                     Evidence::PassiveTime {
                         ms: 100_000,
@@ -416,8 +450,16 @@ mod tests {
                     "pasif 1dk 40sn — 45sn+ boşta, okuma sayıldı",
                 ),
                 (
-                    Evidence::MediaPassive { ms: 360_000 },
-                    "6dk pasif sayıldı — video/toplantı ekranı açık tuttu",
+                    Evidence::Watching { ms: 360_000 },
+                    "izleniyor 6dk — video oynuyor, giriş gerekmez",
+                ),
+                (
+                    Evidence::ScreenOff { ms: 2_520_000 },
+                    "ekran kapalı 42dk — kayıt durdu",
+                ),
+                (
+                    Evidence::Asleep { ms: 3_723_000 },
+                    "uykuda 1sa 2dk 3sn — Mac uyku modundaydı",
                 ),
                 (
                     Evidence::Gap { ms: 3_723_000 },

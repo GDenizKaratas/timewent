@@ -12,7 +12,8 @@ import { tbtn } from './render/button'
 import { formatDuration } from './format'
 import { fitHeight } from './layout'
 import { keyAction, type Action } from './keys'
-import { onPeek, pickSavePath, setWindowSize } from './platform'
+import { isTauri, onPeek, onUpdate, openExternal, pickSavePath, setWindowSize } from './platform'
+import { rangeKey } from './ranges'
 import { renderActivity } from './render/activity'
 import { createFooter } from './render/footer'
 import { createPill } from './render/pill'
@@ -24,7 +25,7 @@ import { tapeClick } from './tape'
 import { renderLine } from './render/line'
 import { detailsLabel, loadFlag, saveFlag } from './prefs'
 import { renderWhere } from './render/where'
-import type { Prefs, Range, SessionMeta, SessionOverview, Status, View } from './types'
+import type { Prefs, Range, SessionMeta, SessionOverview, Status, UpdateCheck, View } from './types'
 import {
   howLines,
   fromLayout,
@@ -37,7 +38,6 @@ import {
   rangeIsLive,
   receiptParts,
   summarySentence,
-  rangeKey,
   rangeTabs,
   recentActivity,
   tabRange,
@@ -197,7 +197,14 @@ export function startApp(root: HTMLElement, initial: { mode?: Mode; settings?: b
       state.viewSig = ''
     },
     openSession: (o) => openPastSession(o),
-    downloadAll: () => void exportJson({ kind: 'all' }),
+    openRange: (r) => openPastRange(r),
+    exportStatus: () => api.export_status(),
+    pickFolder: () => api.pick_folder(),
+    checkUpdate: () => api.check_update(),
+    installUpdate: () => api.install_update(),
+    openExternal: (url) => void openExternal(url).catch(fail),
+    updateSeen: () => footer.setDot(false),
+    now: () => Date.now(),
   })
   const body = h('div', { class: 'body' }, main, settingsEl)
   const panel = h('div', { class: 'panel' }, body, footer.el)
@@ -259,10 +266,18 @@ export function startApp(root: HTMLElement, initial: { mode?: Mode; settings?: b
   // DESIGN §11.5 past session: the row in history opens its report; esc / [← history] goes back there.
   let pastPrevChoice: RangeChoice = null
   function openPastSession(o: SessionOverview) {
+    showPast(nextPast(state.past, { type: 'open', session: o }))
+  }
+  // PLAN §24.4: this month / last month / all / picked dates open exactly like a past session
+  function openPastRange(r: Range) {
+    showPast(nextPast(state.past, { type: 'open-range', range: r, nowMs: Date.now() }))
+  }
+  function showPast(next: NonNullable<typeof state.past> | null) {
+    if (!next) return
     if (!state.past) pastPrevChoice = state.choice
-    state.past = nextPast(state.past, { type: 'open', session: o })
+    state.past = next
     state.receipt = null
-    state.choice = { kind: 'session', id: o.id }
+    state.choice = next.range
     state.openSeg = null
     state.showAll = false
     state.viewSig = ''
@@ -596,7 +611,7 @@ export function startApp(root: HTMLElement, initial: { mode?: Mode; settings?: b
       const r = range ?? effectiveRange() // [json] exports what's on screen; history: everything
       const d = new Date()
       const day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-      const path = await pickSavePath(`timewent-${rangeKey(r)}-${day}.json`)
+      const path = await pickSavePath(`timewent-${rangeKey(r, d.getTime())}-${day}.json`)
       if (!path) return
       footer.flash(`→ ${await api.export_json(r, path)}`)
     } catch (e) {
@@ -678,6 +693,18 @@ export function startApp(root: HTMLElement, initial: { mode?: Mode; settings?: b
     state.peeking = open
     void setMode(open ? 'expanded' : fromLayout(mode), 'backend')
   })
+
+  // ── updates (PLAN §24.5) ───────────────────────────────────────────
+  // The weekly check found a newer version: a dim dot on ⚙, and the ready line in General.
+  const updateFound = (c: UpdateCheck) => {
+    if (!c.newer) return
+    const visible = state.mode === 'expanded' && state.pane === 'settings'
+    footer.setDot(true)
+    settings.pushUpdate(c, visible)
+  }
+  void onUpdate(updateFound)
+  // browser preview: `#update,weekly` behaves as if the weekly check had just found one
+  if (!isTauri() && /weekly/.test(location.hash)) void api.check_update().then(updateFound).catch(fail)
 
   // ── language (DESIGN §11.9) ───────────────────────────────────────
   // Static chrome relabels itself (T nodes); dynamic parts are re-rendered here. The backend

@@ -10,7 +10,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use timewent_core::{
-    explain, segment, summarize, Activity, Config, Lang, Sample, SegmentKind, Summary,
+    explain, segment_with_events, summarize, Activity, Config, Event, Lang, Sample, SegmentKind,
+    Summary,
 };
 
 const SYNTHETIC: &[&str] = &[
@@ -22,6 +23,7 @@ const SYNTHETIC: &[&str] = &[
     "activity_coding",
     "music_behind_code",
     "passthrough_not_credited",
+    "screen_off_and_sleep",
 ];
 
 /// Scenarios run with defaults, except where they exercise a config (DESIGN §7.3 activities).
@@ -74,6 +76,7 @@ struct SegmentShape {
     end_ms: i64,
     active_ms: i64,
     passive_ms: i64,
+    watching_ms: i64,
     explain: Vec<String>,
 }
 
@@ -88,8 +91,8 @@ fn round_shares(mut s: Summary) -> Summary {
     s
 }
 
-fn actual(samples: &[Sample], config: &Config) -> Expected {
-    let segments = segment(samples, config);
+fn actual(samples: &[Sample], events: &[Event], config: &Config) -> Expected {
+    let segments = segment_with_events(samples, events, config);
     Expected {
         summary: round_shares(summarize(&segments)),
         segments: segments
@@ -101,6 +104,7 @@ fn actual(samples: &[Sample], config: &Config) -> Expected {
                 end_ms: s.end_ms,
                 active_ms: s.active_ms,
                 passive_ms: s.passive_ms,
+                watching_ms: s.watching_ms,
                 explain: explain(s, Lang::En),
             })
             .collect(),
@@ -112,7 +116,7 @@ fn check_golden(name: &str) {
     let path = fixtures_dir().join(format!("{name}.expected.json"));
     let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     let expected: Expected = serde_json::from_str(&text).expect("expected.json parses");
-    let got = actual(&samples, &config_for(name));
+    let got = actual(&samples, &synth::events(name), &config_for(name));
     assert_eq!(
         got,
         expected,
@@ -162,6 +166,11 @@ fn golden_passthrough_not_credited() {
 }
 
 #[test]
+fn golden_screen_off_and_sleep() {
+    check_golden("screen_off_and_sleep");
+}
+
+#[test]
 fn fixture_lines_are_exactly_serialized_samples() {
     for name in SYNTHETIC {
         let (lines, samples) = read_jsonl(name);
@@ -198,7 +207,7 @@ fn regenerate_synthetic_fixtures() {
 /// Deterministic, readable scenario builder: one sample per second, idle derived from when
 /// each input type last fired.
 mod synth {
-    use timewent_core::{Audio, Idle, Sample};
+    use timewent_core::{Audio, Event, EventKind, Idle, Sample};
 
     /// 2026-10-06T08:00:00Z.
     pub const T0_MS: i64 = 1_791_273_600_000;
@@ -358,6 +367,25 @@ mod synth {
             } else {
                 vec![]
             }
+        }
+    }
+
+    /// Screen / power events of a scenario (DESIGN §3.4); the tracker stores them in the
+    /// `events` table, not as samples. Seconds after `T0_MS`.
+    pub fn events(name: &str) -> Vec<Event> {
+        let at = |s: i64, kind: EventKind| Event {
+            ts_ms: T0_MS + s * 1000,
+            kind,
+        };
+        match name {
+            // See the scenario: off at 200s, asleep 260s → 1160s, on at 1220s.
+            "screen_off_and_sleep" => vec![
+                at(200, EventKind::ScreenOff),
+                at(260, EventKind::Sleep),
+                at(1_160, EventKind::Wake),
+                at(1_220, EventKind::ScreenOn),
+            ],
+            _ => Vec::new(),
         }
     }
 
@@ -558,6 +586,17 @@ mod synth {
                     30,
                     mousing,
                 );
+            }
+            // DESIGN §6.1: code 120s → 80s with no input (44s still active, 36s reading) → the
+            // display sleeps (no samples: recording paused) → a minute later the Mac sleeps for
+            // 15 min → wakes, the screen comes back a minute later → code 60s. The reading
+            // before the screen went off is away; the hole is screen off / asleep / screen off,
+            // never not-tracked.
+            "screen_off_and_sleep" => {
+                g.span(&vscode("main.rs — timewent"), 120, typing);
+                g.span(&vscode("main.rs — timewent"), 80, nothing);
+                g.sleep(1_020);
+                g.span(&vscode("main.rs — timewent"), 60, typing);
             }
             other => panic!("unknown scenario {other}"),
         }

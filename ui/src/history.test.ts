@@ -51,8 +51,20 @@ describe('past-session context strip (DESIGN §11.5)', () => {
   afterEach(() => setLang('en'))
   it('opening a history row shows that session with a strip; back returns to history', () => {
     const p = nextPast(null, { type: 'open', session: closed })
-    expect(p).toEqual({ id: 8, label: '07.10 · 00:36–00:57' })
+    expect(p).toEqual({ range: { kind: 'session', id: 8 }, label: '07.10 · 00:36–00:57' })
     expect(nextPast(p, { type: 'back' })).toBeNull()
+  })
+  it('PLAN §24.4: a month / picked range opens the same way, labelled by the range', () => {
+    const now = new Date(2026, 9, 15, 10).getTime()
+    expect(nextPast(null, { type: 'open-range', range: { kind: 'month', offset: 0 }, nowMs: now })).toEqual({
+      range: { kind: 'month', offset: 0 },
+      label: 'October 2026',
+    })
+    setLang('tr')
+    expect(nextPast(null, { type: 'open-range', range: { kind: 'between', from: '2026-10-01', to: '2026-10-15' }, nowMs: now })?.label).toBe(
+      '01.10 – 15.10',
+    )
+    expect(nextPast(null, { type: 'open-range', range: { kind: 'all' }, nowMs: now })?.label).toBe('Tümü')
   })
   it('a range tab pick or collapse leaves the past session too', () => {
     const p = nextPast(null, { type: 'open', session: closed })
@@ -60,8 +72,8 @@ describe('past-session context strip (DESIGN §11.5)', () => {
     expect(nextPast(p, { type: 'collapse' })).toBeNull()
   })
   it('strip model: label + back button text', () => {
-    expect(pastStrip({ id: 8, label: '07.10 · 00:36–00:57' })).toEqual({ label: '07.10 · 00:36–00:57', back: '← History' })
+    expect(pastStrip({ range: { kind: 'session', id: 8 }, label: '07.10 · 00:36–00:57' })).toEqual({ label: '07.10 · 00:36–00:57', back: '← History' })
     setLang('tr')
-    expect(pastStrip({ id: 8, label: 'x' }).back).toBe('← Geçmiş')
+    expect(pastStrip({ range: { kind: 'all' }, label: 'x' }).back).toBe('← Geçmiş')
   })
 })

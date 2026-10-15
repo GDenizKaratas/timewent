@@ -3,50 +3,82 @@
 use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
+use crate::context::Category;
 use crate::sample::Sample;
+
+/// How a `Watching` presence is named (DESIGN §4): one presence, the label is derived.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WatchingLabel {
+    /// `Watching` / `İzleniyor`.
+    Watching,
+    /// The frontmost thing is comms: `In a call` / `Görüşmede`.
+    Call,
+}
+
+/// `Some` only while watching: a call when the frontmost category is `comms`.
+pub fn watching_label(presence: Presence, frontmost: Category) -> Option<WatchingLabel> {
+    (presence == Presence::Watching).then_some(if frontmost == Category::Comms {
+        WatchingLabel::Call
+    } else {
+        WatchingLabel::Watching
+    })
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Presence {
     Active,
+    /// Reading: no input for `passive_after_s`, nothing playing.
     Passive,
+    /// Media or a call holds the display awake and there is no input: watching (or in a
+    /// call). In use, never turned away by idleness (DESIGN §4).
+    Watching,
     Away,
 }
 
 /// One presence per sample, same order. Expects samples sorted by `ts_ms`.
 pub fn classify_presence(samples: &[Sample], config: &Config) -> Vec<Presence> {
+    classify_presence_ending(samples, &[], config)
+}
+
+/// [`classify_presence`] where `ends_off[i]` says the screen went off or locked right after
+/// sample `i` (the hole after it starts with `screen_off`): a non-active stretch ending
+/// there ends in away, exactly as locking did when locked samples were recorded.
+pub(crate) fn classify_presence_ending(
+    samples: &[Sample],
+    ends_off: &[bool],
+    config: &Config,
+) -> Vec<Presence> {
     let mut out: Vec<Presence> = samples.iter().map(|s| instant(s, config)).collect();
+    let off_after = |i: usize| ends_off.get(i).copied().unwrap_or(false);
 
     // Retroactive rule: reading that ends in walking off was walking off all along (after the
     // passive grace). A run of non-active samples ends at an active sample or a gap.
     let mut run_start = 0;
     for i in 0..samples.len() {
         if i > 0 && config.is_gap(samples[i - 1].ts_ms, samples[i].ts_ms) {
-            settle_run(&mut out[run_start..i], &samples[run_start..i]);
+            settle_run(&mut out[run_start..i], off_after(i - 1));
             run_start = i;
         }
         if out[i] == Presence::Active {
-            settle_run(&mut out[run_start..i], &samples[run_start..i]);
+            settle_run(&mut out[run_start..i], false);
             run_start = i + 1;
         }
     }
-    settle_run(&mut out[run_start..], &samples[run_start..]);
+    let last = samples.len().checked_sub(1).is_some_and(off_after);
+    settle_run(&mut out[run_start..], last);
     out
 }
 
-/// `run` holds only non-active samples. Samples held passive by media are exempt: someone
-/// was watching or in a call then, whatever happened afterwards.
-fn settle_run(run: &mut [Presence], samples: &[Sample]) {
-    if run.contains(&Presence::Away) {
+/// `run` holds only non-active samples. Watching samples are exempt: someone was watching or
+/// in a call then, whatever happened afterwards.
+fn settle_run(run: &mut [Presence], ends_away: bool) {
+    if ends_away || run.contains(&Presence::Away) {
         run.iter_mut()
-            .zip(samples)
-            .filter(|(p, s)| **p == Presence::Passive && !held_by_media(s))
-            .for_each(|(p, _)| *p = Presence::Away);
+            .filter(|p| **p == Presence::Passive)
+            .for_each(|p| *p = Presence::Away);
     }
-}
-
-fn held_by_media(sample: &Sample) -> bool {
-    sample.media_active && !sample.locked
 }
 
 /// Presence of one sample in isolation, before the retroactive rule.
@@ -56,8 +88,10 @@ fn instant(sample: &Sample, config: &Config) -> Presence {
         Presence::Away
     } else if idle < f64::from(config.passive_after_s) {
         Presence::Active
-    } else if idle < f64::from(config.away_after_s) || held_by_media(sample) {
+    } else if sample.media_active {
         // Media playing or a call: idle input never means away (DESIGN §4).
+        Presence::Watching
+    } else if idle < f64::from(config.away_after_s) {
         Presence::Passive
     } else {
         Presence::Away
@@ -145,11 +179,41 @@ mod tests {
     }
 
     #[test]
-    fn media_keeps_long_idle_passive_not_away() {
-        let s = media(idles(0, "A", &[10.0, 50.0, 200.0, 600.0]), &[true; 4]);
+    fn media_with_no_input_is_watching_never_away() {
+        let s = media(idles(0, "A", &[10.0, 44.9, 45.0, 200.0, 600.0]), &[true; 5]);
         assert_eq!(
             classify_presence(&s, &Config::default()),
-            vec![Active, Passive, Passive, Passive]
+            vec![Active, Active, Watching, Watching, Watching]
+        );
+    }
+
+    #[test]
+    fn watching_in_a_comms_app_is_a_call() {
+        assert_eq!(
+            watching_label(Watching, Category::Comms),
+            Some(WatchingLabel::Call)
+        );
+        assert_eq!(
+            watching_label(Watching, Category::Media),
+            Some(WatchingLabel::Watching)
+        );
+        assert_eq!(
+            watching_label(Watching, Category::Code),
+            Some(WatchingLabel::Watching)
+        );
+        assert_eq!(watching_label(Passive, Category::Comms), None);
+        assert_eq!(watching_label(Active, Category::Media), None);
+        assert_eq!(
+            serde_json::to_value(WatchingLabel::Call).expect("json"),
+            serde_json::json!("call")
+        );
+    }
+
+    #[test]
+    fn watching_serializes_as_watching() {
+        assert_eq!(
+            serde_json::to_value(Watching).expect("json"),
+            serde_json::json!("watching")
         );
     }
 
@@ -161,15 +225,15 @@ mod tests {
     }
 
     #[test]
-    fn media_stretch_is_not_turned_away_retroactively() {
-        // A video ends, then nobody comes back: the watching stays passive, the rest is away.
+    fn watching_is_not_turned_away_retroactively() {
+        // A video ends, then nobody comes back: the watching stays watching, the rest is away.
         let s = media(
             idles(0, "A", &[10.0, 50.0, 200.0, 400.0, 500.0, 600.0]),
             &[false, true, true, true, false, false],
         );
         assert_eq!(
             classify_presence(&s, &Config::default()),
-            vec![Active, Passive, Passive, Passive, Away, Away]
+            vec![Active, Watching, Watching, Watching, Away, Away]
         );
     }
 
@@ -178,7 +242,37 @@ mod tests {
         let s = media(idles(0, "A", &[50.0, 60.0, 300.0]), &[false, true, false]);
         assert_eq!(
             classify_presence(&s, &Config::default()),
-            vec![Away, Passive, Away]
+            vec![Away, Watching, Away]
+        );
+    }
+
+    #[test]
+    fn reading_that_ends_where_the_screen_went_off_is_away() {
+        // DESIGN §4: no locked samples are stored any more; the hole that follows says it.
+        let samples = vec![
+            sample(0, "A", 1.0),
+            sample(1_000, "A", 50.0),
+            sample(2_000, "A", 51.0),
+            sample(600_000, "A", 0.5), // after the screen came back
+        ];
+        let off = [false, false, true, false];
+        assert_eq!(
+            classify_presence_ending(&samples, &off, &Config::default()),
+            vec![Active, Away, Away, Active]
+        );
+        // Without the event it is a plain gap: the reading stays reading.
+        assert_eq!(
+            classify_presence(&samples, &Config::default()),
+            vec![Active, Passive, Passive, Active]
+        );
+    }
+
+    #[test]
+    fn watching_before_the_screen_went_off_stays_watching() {
+        let samples = media(idles(0, "A", &[50.0, 51.0]), &[true, true]);
+        assert_eq!(
+            classify_presence_ending(&samples, &[false, true], &Config::default()),
+            vec![Watching, Watching]
         );
     }
 

@@ -5,7 +5,7 @@ use rusqlite::Connection;
 
 use crate::error::{Error, Result};
 
-const MIGRATIONS: &[&str] = &[V1, V2, V3];
+const MIGRATIONS: &[&str] = &[V1, V2, V3, V4];
 
 /// v1 — DESIGN §12, with two deliberate additions:
 /// - `contexts` dedup uses an expression index instead of `UNIQUE(...)`, because SQLite
@@ -65,6 +65,17 @@ CREATE TABLE audio (
 CREATE UNIQUE INDEX audio_identity ON audio
     (bundle_id, app, coalesce(title, 0), coalesce(host, 0));
 ALTER TABLE samples ADD COLUMN audio_id INTEGER REFERENCES audio (id);
+";
+
+/// v4 — DESIGN §12: screen / power transitions (`screen_off`, `screen_on`, `locked`,
+/// `unlocked`, `sleep`, `wake`). While the screen is off or locked no samples are stored;
+/// these say why the samples stop. Not tied to a session: they describe the Mac.
+const V4: &str = "
+CREATE TABLE events (
+    ts_ms INTEGER NOT NULL,
+    kind  TEXT NOT NULL,
+    PRIMARY KEY (ts_ms, kind)
+) WITHOUT ROWID;
 ";
 
 pub(crate) const VERSION: i64 = MIGRATIONS.len() as i64;

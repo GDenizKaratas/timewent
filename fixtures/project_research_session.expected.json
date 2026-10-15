@@ -3,7 +3,10 @@
     "total_ms": 885000,
     "active_ms": 885000,
     "passive_ms": 0,
+    "watching_ms": 0,
     "away_ms": 0,
+    "screen_off_ms": 0,
+    "asleep_ms": 0,
     "longest_focus_ms": 750000,
     "switches": 2,
     "categories": [{ "category": "code", "ms": 600000, "share": 0.678 }, { "category": "ai", "ms": 120000, "share": 0.1356 }, { "category": "docs", "ms": 90000, "share": 0.1017 }, { "category": "web", "ms": 60000, "share": 0.0678 }, { "category": "media", "ms": 15000, "share": 0.0169 }],
@@ -38,15 +41,15 @@
     ]
   },
   "segments": [
-    { "key": "code:bank-agent-lab", "kind": "focus", "start_ms": 1791273600000, "end_ms": 1791273900000, "active_ms": 300000, "passive_ms": 0, "explain": [] },
-    { "key": "web:chatgpt.com", "kind": "focus", "start_ms": 1791273900000, "end_ms": 1791274020000, "active_ms": 120000, "passive_ms": 0,
+    { "key": "code:bank-agent-lab", "kind": "focus", "start_ms": 1791273600000, "end_ms": 1791273900000, "active_ms": 300000, "passive_ms": 0, "watching_ms": 0, "explain": [] },
+    { "key": "web:chatgpt.com", "kind": "focus", "start_ms": 1791273900000, "end_ms": 1791274020000, "active_ms": 120000, "passive_ms": 0, "watching_ms": 0,
       "explain": ["ChatGPT counted as research for bank-agent-lab (between two bank-agent-lab blocks, 3m30s apart)"] },
-    { "key": "web:docs", "kind": "focus", "start_ms": 1791274020000, "end_ms": 1791274110000, "active_ms": 90000, "passive_ms": 0,
+    { "key": "web:docs", "kind": "focus", "start_ms": 1791274020000, "end_ms": 1791274110000, "active_ms": 90000, "passive_ms": 0, "watching_ms": 0,
       "explain": ["docs counted as research for bank-agent-lab (between two bank-agent-lab blocks, 3m30s apart)"] },
-    { "key": "web:github.com", "kind": "focus", "start_ms": 1791274110000, "end_ms": 1791274170000, "active_ms": 60000, "passive_ms": 0,
+    { "key": "web:github.com", "kind": "focus", "start_ms": 1791274110000, "end_ms": 1791274170000, "active_ms": 60000, "passive_ms": 0, "watching_ms": 0,
       "explain": ["github.com/acme/bank-agent-lab matched project bank-agent-lab"] },
-    { "key": "code:bank-agent-lab", "kind": "focus", "start_ms": 1791274170000, "end_ms": 1791274350000, "active_ms": 180000, "passive_ms": 0, "explain": [] },
-    { "key": "web:youtube.com", "kind": "focus", "start_ms": 1791274350000, "end_ms": 1791274365000, "active_ms": 15000, "passive_ms": 0, "explain": [] },
-    { "key": "code:bank-agent-lab", "kind": "focus", "start_ms": 1791274365000, "end_ms": 1791274485000, "active_ms": 120000, "passive_ms": 0, "explain": [] }
+    { "key": "code:bank-agent-lab", "kind": "focus", "start_ms": 1791274170000, "end_ms": 1791274350000, "active_ms": 180000, "passive_ms": 0, "watching_ms": 0, "explain": [] },
+    { "key": "web:youtube.com", "kind": "focus", "start_ms": 1791274350000, "end_ms": 1791274365000, "active_ms": 15000, "passive_ms": 0, "watching_ms": 0, "explain": [] },
+    { "key": "code:bank-agent-lab", "kind": "focus", "start_ms": 1791274365000, "end_ms": 1791274485000, "active_ms": 120000, "passive_ms": 0, "watching_ms": 0, "explain": [] }
   ]
 }

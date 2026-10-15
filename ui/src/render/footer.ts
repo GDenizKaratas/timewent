@@ -17,7 +17,18 @@ export function createFooter(on: { copy: () => void; export: () => void; setting
     return b
   }
   const settingsBtn = tbtn('⚙', { title: t('settings_title'), onclick: on.settings, cls: 'icon-sm' })
-  onLangChange(() => (settingsBtn.title = t('settings_title')))
+  // PLAN §24.5: a tiny dim dot on ⚙ when the weekly check found an update
+  const dot = h('i', { class: 'upd-dot', attrs: { 'aria-hidden': 'true' } })
+  dot.hidden = true
+  settingsBtn.append(dot)
+  let dotOn = false
+  const paintGear = () => {
+    const title = dotOn ? `${t('settings_title')} · ${t('update_dot_title')}` : t('settings_title')
+    settingsBtn.title = title
+    settingsBtn.setAttribute('aria-label', title)
+    dot.hidden = !dotOn
+  }
+  onLangChange(paintGear)
   const el = h(
     'footer',
     { class: 'foot' },
@@ -41,5 +52,10 @@ export function createFooter(on: { copy: () => void; export: () => void; setting
     }, ms)
   }
 
-  return { el, rangeSlot, flash }
+  function setDot(on: boolean) {
+    dotOn = on
+    paintGear()
+  }
+
+  return { el, rangeSlot, flash, setDot }
 }

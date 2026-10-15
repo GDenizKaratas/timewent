@@ -490,7 +490,7 @@ fn reopening_a_file_keeps_data_and_does_not_re_migrate() {
     let version: i64 = raw
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .expect("version");
-    assert_eq!(version, 3);
+    assert_eq!(version, 4);
 }
 
 #[test]
@@ -648,4 +648,84 @@ fn appending_after_a_delete_never_reuses_a_deleted_context_id() {
         )
         .expect("append after delete");
     assert_eq!(store.samples(b).expect("samples")[0].app_name, "A");
+}
+
+// ── events (DESIGN §12, migration v4) ─────────────────────────────
+
+fn ev(ts_ms: i64, kind: timewent_core::EventKind) -> timewent_core::Event {
+    timewent_core::Event { ts_ms, kind }
+}
+
+#[test]
+fn events_round_trip_in_time_order_within_bounds() {
+    use timewent_core::EventKind::*;
+    let mut store = mem();
+    for e in [
+        ev(3_000, ScreenOn),
+        ev(1_000, ScreenOff),
+        ev(2_000, Sleep),
+        ev(2_500, Wake),
+        ev(9_000, Locked),
+    ] {
+        store.append_event(&e).expect("append");
+    }
+    assert_eq!(
+        store.events_between(1_000, 9_000).expect("events"),
+        [
+            ev(1_000, ScreenOff),
+            ev(2_000, Sleep),
+            ev(2_500, Wake),
+            ev(3_000, ScreenOn)
+        ],
+        "from is inclusive, to exclusive"
+    );
+    assert_eq!(
+        store.events_between(i64::MIN, i64::MAX).expect("all").len(),
+        5
+    );
+}
+
+#[test]
+fn the_same_event_twice_is_stored_once() {
+    let mut store = mem();
+    let e = ev(1_000, timewent_core::EventKind::Unlocked);
+    store.append_event(&e).expect("append");
+    store.append_event(&e).expect("again");
+    assert_eq!(store.events_between(0, 2_000).expect("events"), [e]);
+}
+
+#[test]
+fn deleting_a_session_removes_the_events_inside_it_only() {
+    use timewent_core::EventKind::*;
+    let mut store = mem();
+    let a = closed_session(&mut store, 1_000, &[sample(1_000, "A", None, None)]);
+    for e in [ev(500, Locked), ev(1_500, ScreenOff), ev(1_900, ScreenOn)] {
+        store.append_event(&e).expect("append");
+    }
+    store.delete_session(a).expect("delete");
+    assert_eq!(
+        store.events_between(i64::MIN, i64::MAX).expect("events"),
+        [ev(500, Locked)]
+    );
+}
+
+#[test]
+fn a_v3_database_gains_an_empty_events_table() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("t.db");
+    {
+        let conn = Connection::open(&path).expect("open");
+        conn.pragma_update(None, "user_version", 3)
+            .expect("version");
+        conn.execute_batch(
+            "CREATE TABLE sessions (id INTEGER PRIMARY KEY, started_at_ms INTEGER NOT NULL,
+               ended_at_ms INTEGER);",
+        )
+        .expect("old schema");
+    }
+    let store = Store::open(&path).expect("migrates");
+    assert!(store
+        .events_between(0, i64::MAX)
+        .expect("events")
+        .is_empty());
 }

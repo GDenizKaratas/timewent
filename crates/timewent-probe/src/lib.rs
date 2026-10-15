@@ -27,13 +27,24 @@ pub trait Probe {
     fn sample(&mut self, now_ms: i64) -> Sample;
 }
 
-/// The cheapest "is anyone here" read: four idle timestamps and the session lock flag.
-/// For waiting between sessions (auto mode) without full sampling.
+/// The cheapest "is anyone here" read: four idle timestamps, the lock state and whether the
+/// main display sleeps. For waiting between sessions (auto mode) and for the 2 s screen
+/// check while recording is paused, without full sampling.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct InputNow {
     /// Seconds since the last input of any kind.
     pub idle_s: f64,
+    /// Session locked, or the lock screen / screensaver frontmost.
     pub locked: bool,
+    /// The main display is asleep (`CGDisplayIsAsleep(CGMainDisplayID())`).
+    pub display_off: bool,
+}
+
+impl InputNow {
+    /// Nobody can be looking at the screen: recording pauses (DESIGN §11.7).
+    pub fn screen_off(&self) -> bool {
+        self.locked || self.display_off
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -46,6 +57,7 @@ pub fn input_now() -> InputNow {
     InputNow {
         idle_s: f64::INFINITY,
         locked: false,
+        display_off: false,
     }
 }
 
@@ -88,4 +100,22 @@ fn accessibility_trusted() -> bool {
 #[cfg(not(target_os = "macos"))]
 fn accessibility_trusted() -> bool {
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_screen_is_off_when_locked_or_the_display_sleeps() {
+        let at = |locked, display_off| InputNow {
+            idle_s: 1.0,
+            locked,
+            display_off,
+        };
+        assert!(!at(false, false).screen_off());
+        assert!(at(true, false).screen_off());
+        assert!(at(false, true).screen_off());
+        assert!(at(true, true).screen_off());
+    }
 }

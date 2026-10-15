@@ -2,9 +2,10 @@
 // Generates a deterministic, internally consistent timeline from a script and the clock, so
 // the UI sees the same shapes as DESIGN §11.10: sessions tick, contexts change, rows sum to totals,
 // support work rolls up into a project row, user activities group their members.
+import { rangeBounds } from './ranges'
 import type {
-  Activity, Backend, BreakdownItem, Category, Config, DetailTime, Prefs, Range, Row, RowKind, SeenSources,
-  SegmentDto, SessionMeta, Status, View,
+  Activity, Backend, BreakdownItem, Category, Config, DetailTime, ExportStatus, Prefs, Range, Row, RowKind, SeenSources,
+  SegmentDto, SessionMeta, Status, UpdateCheck, View,
 } from './types'
 
 type Lang = 'en' | 'tr'
@@ -16,11 +17,12 @@ type Ctx = {
   domain?: { domain: string; label: string } // browser host
 }
 type Item = {
-  ctx: Ctx | 'away' | 'gap'
+  ctx: Ctx | 'away' | 'gap' | 'screen_off' | 'asleep' // PLAN §24.1
   s: number // seconds
   glance?: boolean
   details?: [string, number][] // detail, weight
   passive_s?: number
+  watching_s?: number // PLAN §24.2: media held the display, no input needed
   interrupt?: { label: string; ms: number }
   proj?: { name: string; via: 'code' | 'match' | 'support' } // DESIGN §7.1 attribution
   bg?: { label: string; title: string | null } // DESIGN §8.4 audio playing behind the frontmost app
@@ -36,6 +38,7 @@ const CLAUDE = ctx('web:claude.ai', 'Claude', 'ai', { app: CHROME, domain: { dom
 const GH = ctx('web:github.com', 'GitHub', 'web', { app: CHROME, domain: { domain: 'github.com', label: 'GitHub' } })
 const DOCS = ctx('web:docs', 'docs', 'docs', { app: CHROME, domain: { domain: 'docs.rs', label: 'docs.rs' } })
 const YT = ctx('web:youtube.com', 'YouTube', 'media', { app: CHROME, domain: { domain: 'youtube.com', label: 'YouTube' } })
+const ZOOM = ctx('app:zoom.us', 'zoom.us', 'comms', { app: { bundle: 'us.zoom.xos', name: 'zoom.us' } })
 const TERM = ctx('app:Terminal', 'Terminal', 'code', { app: { bundle: 'com.apple.Terminal', name: 'Terminal' } })
 // timewent itself: a passthrough app unless Config.count_self (then an ordinary context)
 const SELF = ctx('pass:dev.timewent.app', 'timewent', 'app', { app: { bundle: 'dev.timewent.app', name: 'timewent' } })
@@ -52,7 +55,9 @@ const MAIN: Item[] = [
   { ctx: DOCS, s: 300, proj: { name: P, via: 'support' }, details: [['docs.rs', 6], ['developer.mozilla.org', 4]] },
   { ctx: YT, s: 7, glance: true, details: [['lofi beats to code to - YouTube', 1]] },
   { ctx: LAB, s: 480, proj: code, details: [['risk_engine.py', 1]] },
+  { ctx: YT, s: 400, watching_s: 360, details: [['Rust in 100 seconds - YouTube', 1]] },
   { ctx: 'away', s: 780 },
+  { ctx: 'screen_off', s: 900 },
   { ctx: 'gap', s: 252 },
   { ctx: SELF, s: 6, glance: true }, // woke the mac, looked at timewent first: no host to absorb into
   { ctx: GH, s: 510, proj: { name: P, via: 'match' }, details: [['Pull request #42 · bank-agent-lab', 1]], interrupt: { label: 'Slack', ms: 2000 } },
@@ -74,6 +79,7 @@ const PAST: Item[] = [
   { ctx: GH, s: 400, proj: { name: P, via: 'match' }, details: [['Issues · bank-agent-lab', 1]] },
   { ctx: LAB, s: 1500, proj: code, bg: SPOTIFY_UNKNOWN, details: [['models.py', 5], ['README.md', 1]], interrupt: { label: 'Mail', ms: 1000 } },
   { ctx: 'away', s: 300 },
+  { ctx: 'asleep', s: 1200 },
   { ctx: GPT, s: 380, details: [['SQLAlchemy session scope', 1]], passive_s: 60 },
   { ctx: LAB, s: 900, proj: code, details: [['models.py', 1]] },
 ]
@@ -136,6 +142,9 @@ const X = {
     support: (label: string, p: string) => `${label} counted as research for ${p} (between two coding blocks)`,
     match: (label: string, p: string) => `${label} matched project ${p}`,
     activity: (member: string, a: string) => `${member} counted as ${a} — your activity`,
+    screenOff: (d: string) => `screen off ${d} — recording paused`,
+    asleep: (d: string) => `asleep ${d} — the mac was sleeping`,
+    watching: (d: string) => `watching ${d} — video playing, no input needed`,
     oneLiner: (inUse: string, top: string, away: string, focus: string) => `${inUse} in use · ${top} · away ${away} · longest focus ${focus}`,
   },
   tr: {
@@ -146,6 +155,9 @@ const X = {
     support: (label: string, p: string) => `${label} → ${p} için araştırma (iki kodlama arasında)`,
     match: (label: string, p: string) => `${label} → ${p} projesiyle eşleşti`,
     activity: (member: string, a: string) => `${member} → ${a} (senin etkinliğin)`,
+    screenOff: (d: string) => `ekran kapalı ${d} — kayıt durdu`,
+    asleep: (d: string) => `uykuda ${d} — mac uyuyordu`,
+    watching: (d: string) => `izleniyor ${d} — video oynuyor, giriş gerekmez`,
     oneLiner: (inUse: string, top: string, away: string, focus: string) => `${inUse} kullanımda · ${top} · uzakta ${away} · en uzun odak ${focus}`,
   },
 }
@@ -157,7 +169,7 @@ const META = new WeakMap<SegmentDto, Meta>()
 function gapSeg(start: number, end: number, l: Lang): SegmentDto {
   return {
     start_ms: start, end_ms: end, key: 'gap', label: 'gap', category: null, kind: 'gap',
-    active_ms: 0, passive_ms: 0, details: [], interruptions: [], project: null,
+    active_ms: 0, passive_ms: 0, watching_ms: 0, details: [], interruptions: [], project: null,
     explain: [X[l].gap(Math.round((end - start) / 1000))],
   }
 }
@@ -186,15 +198,25 @@ function rowOf(seg: SegmentDto, cfg: Config): RowOf | null {
 function makeSeg(it: Item, start: number, end: number, cfg: Config, l: Lang): SegmentDto {
   const dur = end - start
   if (it.ctx === 'gap') return gapSeg(start, end, l)
+  if (it.ctx === 'screen_off' || it.ctx === 'asleep') {
+    // PLAN §24.1: data labels are english; the UI names them by kind
+    const off = it.ctx === 'screen_off'
+    return {
+      start_ms: start, end_ms: end, key: it.ctx, label: off ? 'screen off' : 'asleep', category: null, kind: it.ctx,
+      active_ms: 0, passive_ms: 0, watching_ms: 0, details: [], interruptions: [], project: null,
+      explain: [off ? X[l].screenOff(compact(dur, l)) : X[l].asleep(compact(dur, l))],
+    }
+  }
   if (it.ctx === 'away') {
     return {
       start_ms: start, end_ms: end, key: 'away', label: 'away', category: null, kind: 'away',
-      active_ms: 0, passive_ms: 0, details: [], interruptions: [], project: null,
+      active_ms: 0, passive_ms: 0, watching_ms: 0, details: [], interruptions: [], project: null,
       explain: [X[l].away(Math.round(dur / 1000), cfg.away_after_s)],
     }
   }
   const c = it.ctx.key.startsWith('pass:') && cfg.count_self ? { ...it.ctx, key: 'app:timewent' } : it.ctx
   const passive = Math.min(dur, (it.passive_s ?? 0) * 1000)
+  const watching = Math.min(dur - passive, (it.watching_s ?? 0) * 1000)
   const weights = it.details ?? []
   const wsum = weights.reduce((a, [, w]) => a + w, 0)
   const details: DetailTime[] = weights
@@ -205,13 +227,14 @@ function makeSeg(it: Item, start: number, end: number, cfg: Config, l: Lang): Se
   const interruptions = it.interrupt && dur > it.interrupt.ms * 4 ? [it.interrupt] : []
   for (const i of interruptions) explain.push(X[l].absorbed(i.label, (i.ms / 1000).toFixed(1), cfg.transient_max_s))
   if (passive > 0) explain.push(X[l].passive(compact(passive, l), cfg.passive_after_s))
+  if (watching > 0) explain.push(X[l].watching(compact(watching, l)))
   const act = activityOf(c, cfg.activities)
   if (act) explain.push(X[l].activity(act.member.label, act.name))
   else if (cfg.attribute_projects && it.proj?.via === 'support') explain.push(X[l].support(c.domain?.domain ?? c.label, it.proj.name))
   else if (cfg.attribute_projects && it.proj?.via === 'match') explain.push(X[l].match(`${c.domain?.domain ?? c.label}/…/${it.proj.name}`, it.proj.name))
   const seg: SegmentDto = {
     start_ms: start, end_ms: end, key: c.key, label: c.label, category: c.category,
-    kind: it.glance ? 'glance' : 'focus', active_ms: dur - passive, passive_ms: passive,
+    kind: it.glance ? 'glance' : 'focus', active_ms: dur - passive - watching, passive_ms: passive, watching_ms: watching,
     details, interruptions, explain,
     // like core: members of a user activity are never attributed
     project: !act && cfg.attribute_projects ? (it.proj?.name ?? null) : null,
@@ -239,7 +262,8 @@ function timeline(start: number, end: number, once: Item[], loop: Item[], cfg: C
 type Acc = { label: string; kind: RowKind; ms: number; details: Map<string, number>; parts: Map<string, BreakdownItem>; cats: Map<Category, number> }
 
 function toView(range: Range, segments: SegmentDto[], cfg: Config, l: Lang = 'en'): View {
-  let total = 0, active = 0, passive = 0, away = 0, longest = 0, switches = 0
+  let total = 0, active = 0, passive = 0, watching = 0, away = 0, longest = 0, switches = 0
+  let screenOff = 0, asleep = 0
   let prevRow: string | null = null
   const rows = new Map<string, Acc>()
   const hidden = new Map<string, number>() // DESIGN §8.5: pass: time, in use but no row
@@ -248,10 +272,13 @@ function toView(range: Range, segments: SegmentDto[], cfg: Config, l: Lang = 'en
   for (const s of segments) {
     if (s.kind === 'gap') continue
     const dur = s.end_ms - s.start_ms
+    if (s.kind === 'screen_off') { screenOff += dur; continue } // never in use, never away
+    if (s.kind === 'asleep') { asleep += dur; continue }
     total += dur
     if (s.kind === 'away') { away += dur; continue }
     active += s.active_ms
     passive += s.passive_ms
+    watching += s.watching_ms
     kinds.set(s.category ?? 'app', (kinds.get(s.category ?? 'app') ?? 0) + dur)
     const bg = META.get(s)?.item.bg
     if (bg) {
@@ -286,7 +313,7 @@ function toView(range: Range, segments: SegmentDto[], cfg: Config, l: Lang = 'en
     }
     rows.set(r.key, acc)
   }
-  const inUse = active + passive // = the header's "in use"
+  const inUse = active + passive + watching // = the header's "in use"
   const out: Row[] = [...rows.entries()].map(([key, r]) => ({
     key,
     label: r.label,
@@ -302,6 +329,7 @@ function toView(range: Range, segments: SegmentDto[], cfg: Config, l: Lang = 'en
   const top = sorted[0]
   return {
     range, total_ms: total, active_ms: active, passive_ms: passive, away_ms: away, segments, rows: sorted,
+    watching_ms: watching, screen_off_ms: screenOff, asleep_ms: asleep,
     longest_focus_ms: longest,
     switches,
     one_liner: X[l].oneLiner(hm(inUse), top ? `${top.label} ${hm(top.ms)}` : '—', compact(away, l), compact(longest, l)),
@@ -325,10 +353,19 @@ function dayAt(ms: number, days: number, h: number, m: number): number {
   return d.getTime()
 }
 
-export type MockScenario = 'running' | 'fresh' | 'stopped' | 'away' | 'idle'
+export type MockScenario = 'running' | 'fresh' | 'stopped' | 'away' | 'idle' | 'watching' | 'call'
 
 export function createMockBackend(
-  opts: { now?: () => number; accessibility?: boolean; scenario?: MockScenario; language?: Prefs['language']; auto?: boolean } = {},
+  opts: {
+    now?: () => number
+    accessibility?: boolean
+    scenario?: MockScenario
+    language?: Prefs['language']
+    auto?: boolean
+    update?: boolean // PLAN §24.5: check_update finds 0.1.2 (default: up to date)
+    exportError?: boolean // PLAN §24.3: the last auto-save failed
+    delayMs?: number // check / install latency (loading states); 0 in tests
+  } = {},
 ): Backend {
   const now = opts.now ?? Date.now
   const t0 = now()
@@ -341,6 +378,8 @@ export function createMockBackend(
     launch_at_login: true, // DESIGN §11.8: registered as a login item on first launch
     auto_split_after_s: 1800,
     language: opts.language ?? 'system',
+    auto_export_dir: null, // PLAN §24.3: off by default
+    update_check_weekly: false, // PLAN §24.5: off by default
   }
   const lang = (): Lang =>
     prefs.language === 'system' ? (globalThis.navigator?.languages?.[0]?.toLowerCase().startsWith('tr') ? 'tr' : 'en') : prefs.language
@@ -349,7 +388,12 @@ export function createMockBackend(
   // away: running, but stepped away 4 minutes ago; idle: stopped 20 minutes ago.
   const endedAgo = scenario === 'stopped' ? 30_000 : scenario === 'idle' ? 20 * 60_000 : null
   const mainStart = t0 - mainLen - (endedAgo ?? (scenario === 'away' ? 240_000 : 30_000))
-  const once = scenario === 'away' ? [...MAIN, { ctx: 'away' as const, s: 600 }] : MAIN
+  const tail: Record<string, Item[]> = {
+    away: [{ ctx: 'away', s: 600 }],
+    watching: [{ ctx: YT, s: 900, watching_s: 900, details: [['Designing local-first software - YouTube', 1]] }],
+    call: [{ ctx: ZOOM, s: 1500, watching_s: 1500, details: [['Zoom Meeting', 1]] }],
+  }
+  const once = [...MAIN, ...(tail[scenario] ?? [])]
   const sessions: MockSession[] =
     scenario === 'fresh'
       ? []
@@ -383,7 +427,8 @@ export function createMockBackend(
     const meta = host ? META.get(host) : undefined
     const row = host ? rowOf(host, config) : null
     const v = toView({ kind: 'session', id: s.id }, segs, config)
-    const passive = !away && !!last?.passive_s
+    const watching = !away && last === meta?.item && !!last?.watching_s // PLAN §24.2
+    const passive = !away && !watching && !!last?.passive_s
     return {
       ...base, auto: prefs.auto_track, tracking: true, session_id: s.id, started_at_ms: s.started_at_ms,
       elapsed_ms: now() - s.started_at_ms,
@@ -395,9 +440,10 @@ export function createMockBackend(
               project: row.kind === 'context' ? null : row.label,
               category: meta.ctx.category,
               detail: (last === meta.item ? last.details?.[0]?.[0] : undefined) ?? host.details[0]?.detail ?? null,
-              presence: away ? 'away' : passive ? 'passive' : 'active',
+              presence: away ? 'away' : watching ? 'watching' : passive ? 'passive' : 'active',
               context_ms: v.rows.find((r) => r.key === row.key)?.ms ?? 0,
               since_ms: away || passive ? (lastSeg?.start_ms ?? null) : null,
+              watching_label: watching ? (meta.ctx.category === 'comms' ? 'call' : 'watching') : null,
             }
           : null,
     }
@@ -408,11 +454,13 @@ export function createMockBackend(
       const s = sessions.find((x) => x.id === range.id)
       return toView(range, s ? segsOf(s).segs : [], config, lang())
     }
-    // today: since local midnight; week: since local monday 00:00 (DESIGN §11.10); all: everything.
+    // today: since local midnight; week: since local monday 00:00 (DESIGN §11.10); all: everything;
+    // month / between (PLAN §24.4): sessions starting inside the local [from, to).
     const dow = (new Date(now()).getDay() + 6) % 7 // monday = 0
-    const from = range.kind === 'all' ? -Infinity : dayAt(now(), range.kind === 'week' ? -dow : 0, 0, 0)
+    const [from, to] = rangeBounds(range, now()) ?? [range.kind === 'all' ? -Infinity : dayAt(now(), range.kind === 'week' ? -dow : 0, 0, 0), Infinity]
     const segs: SegmentDto[] = []
-    for (const s of [...sessions].sort((a, b) => a.started_at_ms - b.started_at_ms).filter((x) => x.started_at_ms >= from)) {
+    const inside = (x: MockSession) => x.started_at_ms >= from && x.started_at_ms < to
+    for (const s of [...sessions].sort((a, b) => a.started_at_ms - b.started_at_ms).filter(inside)) {
       const prev = segs[segs.length - 1]
       if (prev && s.started_at_ms > prev.end_ms) segs.push(gapSeg(prev.end_ms, s.started_at_ms, lang()))
       segs.push(...segsOf(s).segs)
@@ -447,6 +495,22 @@ export function createMockBackend(
   }
 
   const later = <T>(v: T): Promise<T> => Promise.resolve(structuredClone(v))
+  const delay = opts.delayMs ?? 0
+  const slow = <T>(v: T): Promise<T> => new Promise((r) => setTimeout(() => r(structuredClone(v)), delay))
+  const version = '0.1.0'
+  const check = (): UpdateCheck =>
+    opts.update
+      ? { current: version, latest: '0.1.2', newer: true, notes_url: 'https://github.com/GDenizKaratas/timewent/releases/tag/v0.1.2', error: null }
+      : { current: version, latest: version, newer: false, notes_url: null, error: null }
+  const exportStatus = (): ExportStatus => {
+    if (opts.exportError) return { last_export_path: null, last_export_error: { code: 'folder', detail: 'Permission denied (os error 13)' } }
+    const dir = prefs.auto_export_dir
+    const last = [...sessions].filter((s) => s.ended_at_ms !== null).sort((a, b) => b.started_at_ms - a.started_at_ms)[0]
+    if (!dir || !last) return { last_export_path: null, last_export_error: null }
+    const d = new Date(last.started_at_ms)
+    const stamp = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}-${pad2(d.getHours())}${pad2(d.getMinutes())}`
+    return { last_export_path: `${dir}/timewent-${stamp}-s${last.id}.json`, last_export_error: null }
+  }
   const backend: Backend = {
     start_session: () => {
       if (!open()) {
@@ -498,7 +562,7 @@ export function createMockBackend(
       return later(config)
     },
     get_info: () =>
-      later({ data_path: '~/Library/Application Support/dev.timewent.app/timewent.db (mock)', version: '0.1.0-mock' }),
+      later({ data_path: '~/Library/Application Support/dev.timewent.app/timewent.db (mock)', version }),
     open_accessibility_settings: () => Promise.resolve(),
     hide_window: () => Promise.resolve(),
     end_peek: () => Promise.resolve(), // no global key in a browser
@@ -515,7 +579,7 @@ export function createMockBackend(
               id: s.id,
               started_at_ms: s.started_at_ms,
               ended_at_ms: s.ended_at_ms,
-              in_use_ms: v.active_ms + v.passive_ms,
+              in_use_ms: v.active_ms + v.passive_ms + v.watching_ms,
               top_label: v.rows.find((r) => !r.key.startsWith('pass:'))?.label ?? null,
             }
           }),
@@ -532,6 +596,14 @@ export function createMockBackend(
       console.info('[mock] quit_app — the real app ends the open session and exits')
       return Promise.resolve()
     },
+    check_update: () => slow(check()),
+    // a browser can't replace an app bundle: fail the way the backend does when the bundle isn't writable
+    install_update: () =>
+      new Promise((_, reject) =>
+        setTimeout(() => reject(JSON.stringify({ code: 'not_writable', detail: 'mock: /Applications/timewent.app is read-only' })), delay),
+      ),
+    export_status: () => later(exportStatus()),
+    pick_folder: () => later('/Users/deniz/Documents/timewent-exports'),
     get_prefs: () => later(prefs),
     set_prefs: (p) => {
       // like the backend: registering a key another app owns fails and keeps the old one

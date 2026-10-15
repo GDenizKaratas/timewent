@@ -50,7 +50,10 @@ describe('copyTarget (copy = json of what is on screen)', () => {
   it('right after stop: the session that just ended', () => {
     expect(copyTarget({ past: null, receipt: { sessionId: 9, prevChoice: null }, effective })).toEqual({ kind: 'session', id: 9 })
   })
+  it('PLAN §24.4: a range opened from history copies that range', () => {
+    expect(copyTarget({ past: { range: { kind: 'month', offset: -1 }, label: 'x' }, receipt: null, effective })).toEqual({ kind: 'month', offset: -1 })
+  })
   it('viewing a past session from history: that session (wins over a stale receipt)', () => {
-    expect(copyTarget({ past: { id: 7, label: 'x' }, receipt: { sessionId: 9, prevChoice: null }, effective })).toEqual({ kind: 'session', id: 7 })
+    expect(copyTarget({ past: { range: { kind: 'session', id: 7 }, label: 'x' }, receipt: { sessionId: 9, prevChoice: null }, effective })).toEqual({ kind: 'session', id: 7 })
   })
 })

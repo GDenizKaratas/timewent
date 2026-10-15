@@ -19,7 +19,7 @@ export function renderTape(strip: HTMLElement, axis: HTMLElement, segments: read
       const cell = ledCell(c.tone)
       if (c.live) cell.classList.add('live')
       if (s && !s.key.startsWith('pass:')) {
-        const label = s.kind === 'gap' ? t('not_tracked') : s.label
+        const label = s.kind === 'gap' ? t('not_tracked') : s.kind === 'screen_off' || s.kind === 'asleep' ? t(s.kind) : s.label
         cell.title = `${clockRange(s.start_ms, s.end_ms)}  ${label}${c.live ? ` · ${t('now')}` : ''}`
         cell.dataset.seg = String(c.index)
       }

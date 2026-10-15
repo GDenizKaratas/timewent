@@ -1,7 +1,8 @@
 // DESIGN §11.5 history tab + the past-session context strip. Pure.
 import { clockTime, formatCompact } from './format'
 import { t } from './i18n'
-import type { SessionOverview } from './types'
+import { rangeLabel } from './ranges'
+import type { Range, SessionOverview } from './types'
 
 export const PAGE = 20
 
@@ -42,18 +43,21 @@ export function nextConfirm(_c: number | null, e: ConfirmEvent): number | null {
   return e.type === 'ask' ? e.id : null
 }
 
-/** Viewing a past session from history: the panel shows it with a context strip. */
-export type Past = { id: number; label: string } | null
+/** Viewing a past session — or a month / picked range (PLAN §24.4) — from history: the panel shows it
+ *  with a context strip. */
+export type Past = { range: Range; label: string } | null
 export type PastEvent =
   | { type: 'open'; session: SessionOverview }
+  | { type: 'open-range'; range: Range; nowMs: number }
   | { type: 'back' } // [← history] or esc → back to the history tab
   | { type: 'pick-range' } // a range tab wins
   | { type: 'collapse' }
 
 export function nextPast(_p: Past, e: PastEvent): Past {
+  if (e.type === 'open-range') return { range: e.range, label: rangeLabel(e.range, e.nowMs) }
   if (e.type !== 'open') return null
   const r = historyRow(e.session)
-  return { id: e.session.id, label: `${r.date} · ${r.range}` }
+  return { range: { kind: 'session', id: e.session.id }, label: `${r.date} · ${r.range}` }
 }
 
 export const pastStrip = (p: NonNullable<Past>) => ({ label: p.label, back: t('back_history') })

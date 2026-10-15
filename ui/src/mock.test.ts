@@ -12,14 +12,18 @@ function expectConsistent(v: View) {
   const span = (k: string) =>
     v.segments.filter((s) => s.kind === k).reduce((a, s) => a + s.end_ms - s.start_ms, 0)
   // passthrough (pass:*) time counts toward in-use (DESIGN §8.5) but never gets a row
-  const nonGap = v.segments.filter((s) => s.kind !== 'gap').reduce((a, s) => a + s.end_ms - s.start_ms, 0)
+  // PLAN §24.1: screen off / asleep are like gaps: neither in use nor away
+  const nonGap = v.segments.filter((s) => !['gap', 'screen_off', 'asleep'].includes(s.kind)).reduce((a, s) => a + s.end_ms - s.start_ms, 0)
   const pass = v.segments.filter((s) => s.key.startsWith('pass:')).reduce((a, s) => a + s.end_ms - s.start_ms, 0)
   expect(v.total_ms).toBe(nonGap)
   expect(v.away_ms).toBe(span('away'))
-  expect(v.active_ms + v.passive_ms + v.away_ms).toBe(v.total_ms)
+  expect(v.screen_off_ms).toBe(span('screen_off'))
+  expect(v.asleep_ms).toBe(span('asleep'))
+  expect(v.active_ms + v.passive_ms + v.watching_ms + v.away_ms).toBe(v.total_ms)
+  expect(v.segments.reduce((a, s) => a + s.watching_ms, 0)).toBe(v.watching_ms)
   expect(v.rows.reduce((a, r) => a + r.ms, 0)).toBe(v.total_ms - v.away_ms - pass)
-  // shares use the header's denominator: in use = active + passive
-  const inUse = v.active_ms + v.passive_ms
+  // shares use the header's denominator: in use = active + passive + watching
+  const inUse = v.active_ms + v.passive_ms + v.watching_ms
   expect(v.rows.reduce((a, r) => a + r.share, 0)).toBeCloseTo(inUse > 0 ? (inUse - pass) / inUse : 0, 6)
   for (let i = 1; i < v.segments.length; i++) {
     expect(v.segments[i]?.start_ms).toBe(v.segments[i - 1]?.end_ms)
@@ -41,7 +45,8 @@ describe('mock backend', () => {
     const v = await api.get_view({ kind: 'session', id: st.session_id ?? -1 })
     expectConsistent(v)
     const kinds = new Set(v.segments.map((s) => s.kind))
-    expect([...kinds].sort()).toEqual(['away', 'focus', 'gap', 'glance'])
+    expect([...kinds].sort()).toEqual(['away', 'focus', 'gap', 'glance', 'screen_off'])
+    expect(v.watching_ms).toBeGreaterThan(0)
     expect(v.segments.some((s) => s.explain.some((l) => l.startsWith('absorbed ')))).toBe(true)
     expect(v.segments.some((s) => s.interruptions.length > 0)).toBe(true)
   })
@@ -198,10 +203,11 @@ describe('mock prefs', () => {
     expect(await api.get_prefs()).toEqual({
       always_on_top: true, peek_shortcut: 'Alt+Shift+Space', auto_track: false, auto_split_after_s: 1800, language: 'system',
       launch_at_login: true, // DESIGN §11.8: on by default
+      auto_export_dir: null, update_check_weekly: false,
     })
     const next = {
       always_on_top: false, peek_shortcut: 'Ctrl+Alt+T', auto_track: true, auto_split_after_s: 900, language: 'tr' as const,
-      launch_at_login: false,
+      launch_at_login: false, auto_export_dir: '~/x', update_check_weekly: true,
     }
     expect(await api.set_prefs(next)).toEqual(next)
     expect(await api.get_prefs()).toEqual(next)
@@ -379,7 +385,7 @@ describe('mock DESIGN §8', () => {
   it('categories cover in-use time by each segment\'s own kind; shares sum to 1', async () => {
     const api = createMockBackend({ now: clock().now })
     const v = await api.get_view({ kind: 'session', id: (await api.get_status()).session_id ?? -1 })
-    expect(v.categories.reduce((a, c) => a + c.ms, 0)).toBe(v.active_ms + v.passive_ms)
+    expect(v.categories.reduce((a, c) => a + c.ms, 0)).toBe(v.active_ms + v.passive_ms + v.watching_ms)
     expect(v.categories.reduce((a, c) => a + c.share, 0)).toBeCloseTo(1, 6)
     expect(v.categories[0]?.category).toBe('code')
     expect(v.categories.map((c) => c.category)).toContain('ai') // project research still counts as ai here
@@ -417,7 +423,7 @@ describe('mock DESIGN §11.5 history', () => {
     expect(page2[0]?.started_at_ms).toBeLessThan(page1[2]?.started_at_ms ?? 0)
     const s = page1[1]!
     const v = await api.get_view({ kind: 'session', id: s.id })
-    expect(s.in_use_ms).toBe(v.active_ms + v.passive_ms)
+    expect(s.in_use_ms).toBe(v.active_ms + v.passive_ms + v.watching_ms)
     expect(s.top_label).toBe(v.rows.find((r) => !r.key.startsWith('pass:'))?.label ?? null)
   })
   it('delete_session removes a closed session; the open one cannot be deleted', async () => {
@@ -473,11 +479,71 @@ describe('mock not_shown (DESIGN §8.5)', () => {
     const v = await api.get_view({ kind: 'session', id: (await api.get_status()).session_id ?? -1 })
     expect(v.not_shown).toEqual([{ label: 'timewent', ms: 6_000 }])
     const rows = v.rows.reduce((a, r) => a + r.ms, 0)
-    expect(rows + v.not_shown.reduce((a, n) => a + n.ms, 0)).toBe(v.active_ms + v.passive_ms)
+    expect(rows + v.not_shown.reduce((a, n) => a + n.ms, 0)).toBe(v.active_ms + v.passive_ms + v.watching_ms)
   })
   it('empty when timewent is counted as itself', async () => {
     const api = createMockBackend({ now: clock().now })
     await api.set_config({ ...(await api.get_config()), count_self: true })
     expect((await api.get_view({ kind: 'today' })).not_shown).toEqual([])
+  })
+})
+
+describe('mock PLAN §24', () => {
+  it('screen off: its own segment, english data label, translated explain line', async () => {
+    const api = createMockBackend({ now: clock().now, language: 'tr' })
+    const st = await api.get_status()
+    const off = (await api.get_view({ kind: 'session', id: st.session_id ?? -1 })).segments.find((s) => s.kind === 'screen_off')
+    expect(off).toMatchObject({ label: 'screen off', category: null, active_ms: 0, watching_ms: 0 })
+    expect(off?.explain).toEqual(['ekran kapalı 15dk — kayıt durdu'])
+  })
+  it('asleep shows up in past sessions', async () => {
+    const api = createMockBackend({ now: clock().now })
+    const v = await api.get_view({ kind: 'all' })
+    expect(v.asleep_ms).toBeGreaterThan(0)
+    expectConsistent(v)
+  })
+  it('watching scenario: presence watching, label watching; a call reads call', async () => {
+    const w = await createMockBackend({ now: clock().now, scenario: 'watching' }).get_status()
+    expect(w.current).toMatchObject({ presence: 'watching', watching_label: 'watching', label: 'YouTube' })
+    const c = await createMockBackend({ now: clock().now, scenario: 'call' }).get_status()
+    expect(c.current).toMatchObject({ presence: 'watching', watching_label: 'call', label: 'zoom.us', category: 'comms' })
+    const r = await createMockBackend({ now: clock().now }).get_status()
+    expect(r.current?.watching_label).toBeNull()
+  })
+  it('month and between ranges: sessions starting inside, consistent', async () => {
+    const c = clock()
+    const api = createMockBackend({ now: c.now })
+    const month = await api.get_view({ kind: 'month', offset: 0 })
+    expectConsistent(month)
+    expect(month.segments.length).toBeGreaterThan(0)
+    expect(month.segments.every((s) => new Date(s.start_ms).getMonth() === 9)).toBe(true)
+    const last = await api.get_view({ kind: 'month', offset: -1 }) // the mock's week starts on 30 September
+    expect(last.segments.length).toBeGreaterThan(0)
+    expect(new Date(last.segments[0]?.start_ms ?? 0).getMonth()).toBe(8)
+    const day = await api.get_view({ kind: 'between', from: '2026-10-06', to: '2026-10-06' })
+    expect(day.segments.every((s) => new Date(s.start_ms).getDate() === 6)).toBe(true)
+    expect(day.segments.length).toBeGreaterThan(0)
+  })
+  it('prefs: auto-save and weekly checks are off by default', async () => {
+    const p = await createMockBackend().get_prefs()
+    expect(p).toMatchObject({ auto_export_dir: null, update_check_weekly: false })
+  })
+  it('check_update: up to date by default, 0.1.2 with the update flag', async () => {
+    expect(await createMockBackend().check_update()).toEqual({ current: '0.1.0', latest: '0.1.0', newer: false, notes_url: null, error: null })
+    expect(await createMockBackend({ update: true }).check_update()).toMatchObject({ latest: '0.1.2', newer: true })
+  })
+  it('install_update rejects with a { code, detail } JSON string', async () => {
+    const e = await createMockBackend({ update: true }).install_update().catch((x: unknown) => x)
+    expect(JSON.parse(String(e))).toMatchObject({ code: 'not_writable' })
+  })
+  it('export_status: nothing while off; the last closed session once a folder is set; or an error', async () => {
+    const api = createMockBackend({ now: clock().now })
+    expect(await api.export_status()).toEqual({ last_export_path: null, last_export_error: null })
+    await api.set_prefs({ ...(await api.get_prefs()), auto_export_dir: '~/Documents/timewent' })
+    expect((await api.export_status()).last_export_path).toMatch(/^~\/Documents\/timewent\/timewent-\d{4}-\d{2}-\d{2}-\d{4}-s\d+\.json$/)
+    expect((await createMockBackend({ exportError: true }).export_status()).last_export_error?.code).toBe('folder')
+  })
+  it('pick_folder returns a path', async () => {
+    expect(await createMockBackend().pick_folder()).toMatch(/^\//)
   })
 })

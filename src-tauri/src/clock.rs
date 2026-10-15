@@ -34,6 +34,47 @@ pub fn local_week_start_ms(now_ms: i64) -> i64 {
     week_start_in(&chrono::Local, now_ms)
 }
 
+/// `[start, end)` of the local month `offset` months from the one containing `now_ms`
+/// (0 = this month, -1 = last month).
+pub fn local_month_bounds(now_ms: i64, offset: i32) -> (i64, i64) {
+    month_bounds_in(&chrono::Local, now_ms, offset)
+}
+
+/// `[start of from, start of the day after to)` for inclusive local dates; `None` if a date
+/// does not exist or `to` is before `from`.
+pub fn local_dates_bounds(from: (i32, u32, u32), to: (i32, u32, u32)) -> Option<(i64, i64)> {
+    dates_bounds_in(&chrono::Local, from, to)
+}
+
+pub fn month_bounds_in<Tz: TimeZone>(tz: &Tz, now_ms: i64, offset: i32) -> (i64, i64) {
+    let Some(now) = tz.timestamp_millis_opt(now_ms).earliest() else {
+        return (now_ms, now_ms);
+    };
+    let today = now.date_naive();
+    let first = |k: i32| {
+        let total = today.year() * 12 + today.month0() as i32 + k;
+        NaiveDate::from_ymd_opt(total.div_euclid(12), total.rem_euclid(12) as u32 + 1, 1)
+    };
+    match (first(offset), first(offset + 1)) {
+        (Some(a), Some(b)) => (date_start_in(tz, a, now_ms), date_start_in(tz, b, now_ms)),
+        _ => (now_ms, now_ms),
+    }
+}
+
+pub fn dates_bounds_in<Tz: TimeZone>(
+    tz: &Tz,
+    from: (i32, u32, u32),
+    to: (i32, u32, u32),
+) -> Option<(i64, i64)> {
+    let a = NaiveDate::from_ymd_opt(from.0, from.1, from.2)?;
+    let b = NaiveDate::from_ymd_opt(to.0, to.1, to.2)?;
+    if b < a {
+        return None;
+    }
+    let after = b.succ_opt()?;
+    Some((date_start_in(tz, a, 0), date_start_in(tz, after, 0)))
+}
+
 /// Start of the day containing `now_ms` in `tz`.
 pub fn day_start_in<Tz: TimeZone>(tz: &Tz, now_ms: i64) -> i64 {
     match tz.timestamp_millis_opt(now_ms).earliest() {
@@ -147,6 +188,45 @@ mod tests {
     fn local_week_start_is_at_most_a_week_before_now() {
         let w = local_week_start_ms(NOW);
         assert!(w <= local_midnight_ms(NOW) && NOW - w < 8 * 86_400_000);
+    }
+
+    #[test]
+    fn this_and_last_month_in_utc_and_east_of_it() {
+        // NOW = 2026-10-06: October is [Oct 1, Nov 1).
+        const OCT1: i64 = 1_790_812_800_000;
+        const NOV1: i64 = 1_793_491_200_000;
+        const SEP1: i64 = 1_788_220_800_000;
+        assert_eq!(month_bounds_in(&chrono::Utc, NOW, 0), (OCT1, NOV1));
+        assert_eq!(month_bounds_in(&chrono::Utc, NOW, -1), (SEP1, OCT1));
+        let tz = FixedOffset::east_opt(3 * 3600).expect("tz");
+        assert_eq!(
+            month_bounds_in(&tz, NOW, 0),
+            (OCT1 - 3 * 3_600_000, NOV1 - 3 * 3_600_000)
+        );
+    }
+
+    #[test]
+    fn month_offsets_cross_years() {
+        let (jan, feb) = month_bounds_in(&chrono::Utc, NOW, -9);
+        assert_eq!(jan, 1_767_225_600_000, "2026-01-01");
+        assert_eq!(feb - jan, 31 * 86_400_000);
+        let (dec25, _) = month_bounds_in(&chrono::Utc, NOW, -10);
+        assert_eq!(dec25, 1_764_547_200_000, "2025-12-01");
+    }
+
+    #[test]
+    fn date_ranges_are_inclusive_local_days() {
+        let tz = FixedOffset::east_opt(3 * 3600).expect("tz");
+        let (a, b) = dates_bounds_in(&tz, (2026, 10, 1), (2026, 10, 15)).expect("range");
+        assert_eq!(a, 1_790_812_800_000 - 3 * 3_600_000);
+        assert_eq!(b - a, 15 * 86_400_000);
+        assert_eq!(
+            dates_bounds_in(&tz, (2026, 10, 6), (2026, 10, 6)).map(|(a, b)| b - a),
+            Some(86_400_000),
+            "one day"
+        );
+        assert_eq!(dates_bounds_in(&tz, (2026, 10, 15), (2026, 10, 1)), None);
+        assert_eq!(dates_bounds_in(&tz, (2026, 2, 30), (2026, 3, 1)), None);
     }
 
     #[test]

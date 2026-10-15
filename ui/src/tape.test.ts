@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { compactCount, TAPE_COMPACT, tapeCells, tapeClick, tapeGlyph } from './tape'
+import { compactCount, segmentTone, TAPE_COMPACT, tapeCells, tapeClick, tapeGlyph, type Tone } from './tape'
 import { MIN, seg } from './testkit'
 
 describe('tapeCells', () => {
@@ -67,6 +67,28 @@ describe('live cell', () => {
   it('no live cell by default or without segments', () => {
     expect(tapeCells([seg({ start_ms: 0, end_ms: 10 })], 3).some((c) => c.live)).toBe(false)
     expect(tapeCells([], 3, undefined, undefined, true).some((c) => c.live)).toBe(false)
+  })
+})
+
+describe('PLAN §24 tones', () => {
+  it('screen off and asleep get their own cells, distinct from away and not tracked', () => {
+    const cells = tapeCells(
+      [
+        seg({ start_ms: 0, end_ms: MIN, kind: 'screen_off' }),
+        seg({ start_ms: MIN, end_ms: 2 * MIN, kind: 'asleep' }),
+        seg({ start_ms: 2 * MIN, end_ms: 3 * MIN, kind: 'away' }),
+        seg({ start_ms: 3 * MIN, end_ms: 4 * MIN, kind: 'gap' }),
+      ],
+      4,
+    )
+    expect(cells.map((c) => c.tone)).toEqual(['screen_off', 'asleep', 'away', 'gap'])
+    expect(new Set(['screen_off', 'asleep', 'away', 'gap'].map((t) => tapeGlyph(t as Tone))).size).toBe(4)
+  })
+  it('watching: the larger share of a focus segment decides (watching vs active vs reading)', () => {
+    expect(segmentTone(seg({ start_ms: 0, end_ms: 10 * MIN, active_ms: 2 * MIN, watching_ms: 8 * MIN }))).toBe('watching')
+    expect(segmentTone(seg({ start_ms: 0, end_ms: 10 * MIN, active_ms: 6 * MIN, watching_ms: 4 * MIN }))).toBe('active')
+    expect(segmentTone(seg({ start_ms: 0, end_ms: 10 * MIN, active_ms: 0, passive_ms: 6 * MIN, watching_ms: 4 * MIN }))).toBe('passive')
+    expect(segmentTone(seg({ start_ms: 0, end_ms: 9_000, kind: 'glance', watching_ms: 9_000, active_ms: 0 }))).toBe('glance')
   })
 })
 

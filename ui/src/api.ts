@@ -1,7 +1,7 @@
 // Typed wrappers over the DESIGN §11.10 commands. Outside Tauri, the same calls go to mock.ts, which is
 // loaded lazily so it never lands in the main bundle.
 import { invoke } from '@tauri-apps/api/core'
-import { isTauri } from './platform'
+import { isTauri, pickFolder } from './platform'
 import type { Backend } from './types'
 
 const tauri: Backend = {
@@ -26,12 +26,17 @@ const tauri: Backend = {
   delete_session: (id) => invoke('delete_session', { id }),
   get_prefs: () => invoke('get_prefs'),
   set_prefs: (prefs) => invoke('set_prefs', { prefs }),
+  check_update: () => invoke('check_update'),
+  install_update: () => invoke('install_update'),
+  export_status: () => invoke('export_status'),
+  pick_folder: () => pickFolder(),
 }
 
 let mock: Promise<Backend> | undefined
 function backend(): Promise<Backend> {
   if (isTauri()) return Promise.resolve(tauri)
-  // Dev-only hash flags pick a mock state: #fresh, #stopped, #away, #idle, #noax, #auto, #tr / #en.
+  // Dev-only hash flags pick a mock state: #fresh, #stopped, #away, #idle, #watching, #call, #noax, #auto,
+  // #tr / #en, #update (an update is available; default: up to date), #exporterr (last auto-save failed).
   const hash = location.hash
   const flags = hash.slice(1).split(',')
   mock ??= import('./mock').then((m) =>
@@ -39,7 +44,10 @@ function backend(): Promise<Backend> {
       accessibility: !flags.includes('noax'),
       auto: flags.includes('auto'),
       ...(flags.includes('tr') ? { language: 'tr' as const } : flags.includes('en') ? { language: 'en' as const } : {}),
-      scenario: (['fresh', 'stopped', 'away', 'idle'] as const).find((s) => flags.includes(s)) ?? 'running',
+      update: flags.includes('update'),
+      exportError: flags.includes('exporterr'),
+      delayMs: 700, // visible loading states in the browser
+      scenario: (['fresh', 'stopped', 'away', 'idle', 'watching', 'call'] as const).find((s) => flags.includes(s)) ?? 'running',
     }),
   )
   return mock
@@ -67,4 +75,8 @@ export const api: Backend = {
   delete_session: (id) => backend().then((b) => b.delete_session(id)),
   get_prefs: () => backend().then((b) => b.get_prefs()),
   set_prefs: (prefs) => backend().then((b) => b.set_prefs(prefs)),
+  check_update: () => backend().then((b) => b.check_update()),
+  install_update: () => backend().then((b) => b.install_update()),
+  export_status: () => backend().then((b) => b.export_status()),
+  pick_folder: () => backend().then((b) => b.pick_folder()),
 }

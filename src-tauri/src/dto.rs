@@ -2,7 +2,7 @@
 //! and `SessionMeta` serialize to the contract verbatim, so they are reused as-is.
 
 use serde::Serialize;
-use timewent_core::{Category, DetailTime, Presence, Range, Row};
+use timewent_core::{Category, DetailTime, Presence, Range, Row, WatchingLabel};
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Status {
@@ -26,6 +26,8 @@ pub struct Current {
     pub category: Category,
     /// Of the latest sample: are you here right now?
     pub presence: Presence,
+    /// While watching: `call` when the frontmost is comms, else `watching` (DESIGN §4).
+    pub watching_label: Option<WatchingLabel>,
     /// Time on `key` this session — the same number as that key's row in the view.
     pub context_ms: i64,
     /// Start of the current passive/away stretch; `None` while active.
@@ -56,6 +58,8 @@ pub struct SegmentDto {
     pub kind: timewent_core::SegmentKind,
     pub active_ms: i64,
     pub passive_ms: i64,
+    /// Media / a call with no input; not part of `active_ms` / `passive_ms`.
+    pub watching_ms: i64,
     pub details: Vec<DetailTime>,
     pub interruptions: Vec<InterruptionDto>,
     pub explain: Vec<String>,
@@ -69,7 +73,12 @@ pub struct View {
     pub total_ms: i64,
     pub active_ms: i64,
     pub passive_ms: i64,
+    pub watching_ms: i64,
     pub away_ms: i64,
+    /// Screen off or locked: recording paused. Neither in use nor away.
+    pub screen_off_ms: i64,
+    /// The Mac was asleep.
+    pub asleep_ms: i64,
     /// Longest stretch on one row; number of row changes not split by away/gap (DESIGN §8.2).
     pub longest_focus_ms: i64,
     pub switches: u32,
@@ -92,7 +101,7 @@ pub struct SessionOverview {
     pub id: i64,
     pub started_at_ms: i64,
     pub ended_at_ms: Option<i64>,
-    /// Active + passive, as the header's "in use".
+    /// Active + passive + watching, as the header's "in use".
     pub in_use_ms: i64,
     /// Label of the session's top row, if it has any.
     pub top_label: Option<String>,

@@ -9,8 +9,10 @@ use timewent_core::{Config, Range, SessionMeta};
 
 use crate::dto::{Info, Status, View};
 use crate::error::{Error, Result};
+use crate::export::ExportStatus;
 use crate::prefs::Prefs;
 use crate::state::AppState;
+use crate::update::CheckResult;
 
 const ACCESSIBILITY_PANE: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
@@ -157,5 +159,108 @@ pub async fn open_accessibility_settings() -> Result<()> {
         Err(Error::Io(std::io::Error::other(format!(
             "open {ACCESSIBILITY_PANE} failed: {status}"
         ))))
+    }
+}
+
+/// The last auto-export: where it went, or why it failed (DESIGN §11.5).
+#[tauri::command]
+pub async fn export_status(state: State<'_, AppState>) -> Result<ExportStatus> {
+    Ok(state.engine.export_status())
+}
+
+/// Native folder picker for the auto-save folder; `None` when cancelled.
+#[tauri::command]
+pub async fn pick_folder(app: AppHandle) -> Result<Option<String>> {
+    use tauri_plugin_dialog::DialogExt;
+    let picked = app.dialog().file().blocking_pick_folder();
+    Ok(picked
+        .and_then(|p| p.into_path().ok())
+        .map(|p| p.display().to_string()))
+}
+
+/// Asks GitHub for the latest release (DESIGN §11.6): network only on this call and the
+/// opt-in weekly check. Never rejects: a failure is in `error`.
+#[tauri::command]
+pub async fn check_update(app: AppHandle, state: State<'_, AppState>) -> Result<CheckResult> {
+    let current = app.package_info().version.to_string();
+    let result = tauri::async_runtime::spawn_blocking(move || crate::update::check(&current))
+        .await
+        .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))?;
+    state.note_update_check();
+    Ok(result)
+}
+
+/// Downloads, verifies and installs the latest release, then relaunches. Rejects with the
+/// JSON of `{ code, detail }`.
+#[tauri::command]
+pub async fn install_update(app: AppHandle) -> Result<()> {
+    let current = app.package_info().version.to_string();
+    let exe = std::env::current_exe()?;
+    let engine_stop = {
+        let app = app.clone();
+        move || {
+            use tauri::Manager;
+            if let Some(state) = app.try_state::<AppState>() {
+                state.save_window_pos(&app);
+                if let Err(e) = state.engine.stop_with(true) {
+                    eprintln!("timewent: could not end session before update: {e}");
+                }
+            }
+        }
+    };
+    let installed = tauri::async_runtime::spawn_blocking(move || {
+        crate::update::install(&current, &exe, engine_stop)
+    })
+    .await
+    .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))?
+    .map_err(Error::Coded)?;
+    eprintln!("timewent: updated {}; relaunching", installed.display());
+    app.exit(0);
+    Ok(())
+}
+
+/// Opens a timewent page (release notes) in the browser. Only this repository's https pages.
+#[tauri::command]
+pub async fn open_url(url: String) -> Result<()> {
+    if !is_repo_url(&url) {
+        return Err(Error::InvalidPrefs(format!("refusing to open {url}")));
+    }
+    let status = Command::new("/usr/bin/open").arg(&url).status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(Error::Io(std::io::Error::other(format!(
+            "open {url} failed: {status}"
+        ))))
+    }
+}
+
+fn is_repo_url(url: &str) -> bool {
+    url.starts_with(crate::update::REPO_URL_PREFIX)
+        && !url.contains("..")
+        && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_repo_url;
+
+    #[test]
+    fn only_this_repositorys_https_pages_open() {
+        assert!(is_repo_url(
+            "https://github.com/GDenizKaratas/timewent/releases/tag/v0.1.2"
+        ));
+        for bad in [
+            "http://github.com/GDenizKaratas/timewent/releases",
+            "https://github.com/GDenizKaratas/timewentx",
+            "https://github.com/GDenizKaratas/timewent",
+            "https://github.com/GDenizKaratas/timewent/../../evil",
+            "https://evil.example/https://github.com/GDenizKaratas/timewent/",
+            "file:///etc/passwd",
+            "https://github.com/GDenizKaratas/timewent/ x",
+            "-a Calculator",
+        ] {
+            assert!(!is_repo_url(bad), "{bad}");
+        }
     }
 }

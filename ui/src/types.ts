@@ -2,7 +2,7 @@
 // exact JSON shapes the Rust side serializes. Change the plan first, then this file.
 
 export type Category = 'code' | 'ai' | 'docs' | 'web' | 'media' | 'social' | 'comms' | 'design' | 'notes' | 'app'
-export type Presence = 'active' | 'passive' | 'away'
+export type Presence = 'active' | 'passive' | 'watching' | 'away'
 
 export type Status = {
   tracking: boolean
@@ -18,12 +18,19 @@ export type Status = {
     presence: Presence
     context_ms: number // time on this context in the current session (same segments as the view)
     since_ms: number | null // start of the current away/passive stretch
+    watching_label: 'watching' | 'call' | null // PLAN §24.2: set while presence is watching (call = comms frontmost)
   } | null
   permissions: { accessibility: boolean }
   auto: boolean // DESIGN §11.7: this session was started by auto mode
 }
 
-export type Range = { kind: 'session'; id: number } | { kind: 'today' } | { kind: 'week' } | { kind: 'all' } // week = local monday 00:00 → now
+export type Range =
+  | { kind: 'session'; id: number }
+  | { kind: 'today' }
+  | { kind: 'week' } // local monday 00:00 → now
+  | { kind: 'all' }
+  | { kind: 'month'; offset: number } // PLAN §24.4: 0 = this month, -1 = last month
+  | { kind: 'between'; from: string; to: string } // PLAN §24.4: inclusive local dates YYYY-MM-DD
 
 export type DetailTime = { detail: string; ms: number }
 
@@ -43,7 +50,7 @@ export type Row = {
   breakdown: BreakdownItem[]
 }
 
-export type SegmentKind = 'focus' | 'glance' | 'away' | 'gap'
+export type SegmentKind = 'focus' | 'glance' | 'away' | 'gap' | 'screen_off' | 'asleep'
 
 export type SegmentDto = {
   start_ms: number
@@ -54,6 +61,7 @@ export type SegmentDto = {
   kind: SegmentKind
   active_ms: number
   passive_ms: number
+  watching_ms: number // PLAN §24.2; active/passive/watching are exclusive
   details: DetailTime[]
   interruptions: { label: string; ms: number }[]
   explain: string[]
@@ -66,6 +74,9 @@ export type View = {
   active_ms: number
   passive_ms: number
   away_ms: number
+  watching_ms: number // PLAN §24.2: counts in in-use
+  screen_off_ms: number // PLAN §24.1: never in-use, never away
+  asleep_ms: number
   rows: Row[]
   segments: SegmentDto[] // chronological
   longest_focus_ms: number // DESIGN §8.2
@@ -102,6 +113,8 @@ export type Prefs = {
   launch_at_login: boolean // DESIGN §11.8, default true
   auto_split_after_s: number // DESIGN §11.7, ≥ 300
   language: 'system' | 'en' | 'tr'
+  auto_export_dir: string | null // PLAN §24.3: null = off
+  update_check_weekly: boolean // PLAN §24.5: default false
 }
 
 // Config is the core `Config` serde shape verbatim (DESIGN §6.5; checked against
@@ -133,6 +146,15 @@ export type SeenSources = {
   domains: { domain: string; label: string; ms: number }[]
 }
 
+/** PLAN §24.3 / §24.5 errors: the code is translated in the UI; `detail` only shows in a tooltip.
+ *  `install_update` rejects with this shape as a JSON string. */
+export type ErrorCode = 'network' | 'not_writable' | 'verify_failed' | 'no_asset' | 'folder' | 'unknown'
+export type AppError = { code: ErrorCode; detail: string }
+/** PLAN §24.5 — also the payload of the backend `update` event (weekly check found a newer version). */
+export type UpdateCheck = { current: string; latest: string | null; newer: boolean; notes_url: string | null; error: AppError | null }
+/** PLAN §24.3 */
+export type ExportStatus = { last_export_path: string | null; last_export_error: AppError | null }
+
 /** The backend surface — one method per DESIGN §11.10 command. Implemented by Tauri `invoke` and by mock.ts. */
 export interface Backend {
   start_session(): Promise<Status>
@@ -156,4 +178,8 @@ export interface Backend {
   delete_session(id: number): Promise<void> // DESIGN §11.5, never the open session
   get_prefs(): Promise<Prefs>
   set_prefs(prefs: Prefs): Promise<Prefs>
+  check_update(): Promise<UpdateCheck> // PLAN §24.5: the only network call, on demand (or weekly)
+  install_update(): Promise<void> // downloads, verifies, replaces, relaunches; rejects with a readable message
+  export_status(): Promise<ExportStatus> // PLAN §24.3
+  pick_folder(): Promise<string | null> // native folder picker; null = cancelled
 }
