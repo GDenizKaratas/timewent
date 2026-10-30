@@ -28,9 +28,10 @@ pub struct Prefs {
     /// Save every ended session's report here (DESIGN §11.5); `None` = off. `~` is the home
     /// folder; the folder is created if missing.
     pub auto_export_dir: Option<String>,
-    /// Look for a new release once a week (DESIGN §11.6). Off by default: no network
-    /// unless you ask.
-    pub update_check_weekly: bool,
+    /// Look for a new release at launch and once a day (DESIGN §11.6). On by default; it only
+    /// announces, never installs. (Renamed from `update_check_weekly`, default off: old files
+    /// drop that key and pick up the new default once.)
+    pub update_check_auto: bool,
 }
 
 impl Prefs {
@@ -70,7 +71,7 @@ impl Default for Prefs {
             language: LanguagePref::System,
             launch_at_login: true,
             auto_export_dir: None,
-            update_check_weekly: false,
+            update_check_auto: true,
         }
     }
 }
@@ -100,7 +101,7 @@ mod tests {
             serde_json::json!({
                 "always_on_top": true, "peek_shortcut": "Alt+Shift+Space",
                                 "auto_track": false, "auto_split_after_s": 1800, "language": "system",
-                "launch_at_login": true, "auto_export_dir": null, "update_check_weekly": false
+                "launch_at_login": true, "auto_export_dir": null, "update_check_auto": true
             })
         );
     }
@@ -126,7 +127,7 @@ mod tests {
             language: LanguagePref::Tr,
             launch_at_login: false,
             auto_export_dir: Some("~/Documents/timewent".into()),
-            update_check_weekly: true,
+            update_check_auto: false,
         };
         config_file::save(&path, &p).expect("save");
         assert_eq!(load(&path), p);
@@ -183,14 +184,34 @@ mod tests {
     }
 
     #[test]
-    fn auto_export_and_update_checks_are_off_by_default() {
+    fn auto_export_is_off_and_update_checks_on_by_default() {
         let p = Prefs::default();
-        assert_eq!((p.auto_export_dir, p.update_check_weekly), (None, false));
+        assert_eq!((p.auto_export_dir, p.update_check_auto), (None, true));
         let blank = Prefs {
             auto_export_dir: Some("  ".into()),
             ..Prefs::default()
         };
         assert!(blank.validate().is_err());
+    }
+
+    #[test]
+    fn a_file_from_0_1_1_turns_the_update_check_on_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("prefs.json");
+        std::fs::write(
+            &path,
+            r#"{"always_on_top": false, "update_check_weekly": false}"#,
+        )
+        .expect("write");
+        let p = load(&path);
+        assert!(p.update_check_auto);
+        assert!(!p.always_on_top, "the rest is kept");
+        let off = Prefs {
+            update_check_auto: false,
+            ..p
+        };
+        config_file::save(&path, &off).expect("save");
+        assert!(!load(&path).update_check_auto, "turning it off sticks");
     }
 
     #[test]

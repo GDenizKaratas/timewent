@@ -162,6 +162,44 @@ pub async fn open_accessibility_settings() -> Result<()> {
     }
 }
 
+/// `[Show in Finder]` (DESIGN §11.5): `"data"` selects the database file; `"export"` the last
+/// auto-saved file, or the auto-save folder. The ui never passes a path.
+#[tauri::command]
+pub async fn reveal(which: String, state: State<'_, AppState>) -> Result<()> {
+    let target = match which.as_str() {
+        "data" => Some(state.db_path.clone()),
+        "export" => {
+            let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+            let last = state.engine.export_status().last_export_path;
+            crate::export::reveal_export_target(
+                last.as_deref(),
+                state.prefs().auto_export_dir.as_deref(),
+                home.as_deref(),
+                |p| p.exists(),
+            )
+        }
+        _ => None,
+    };
+    let Some(target) = target else {
+        return Err(Error::Io(std::io::Error::other(format!(
+            "nothing to show for {which}"
+        ))));
+    };
+    let mut open = Command::new("/usr/bin/open");
+    if target.is_file() {
+        open.arg("-R"); // select the file in its folder
+    }
+    let status = open.arg(&target).status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(Error::Io(std::io::Error::other(format!(
+            "open {} failed: {status}",
+            target.display()
+        ))))
+    }
+}
+
 /// The last auto-export: where it went, or why it failed (DESIGN §11.5).
 #[tauri::command]
 pub async fn export_status(state: State<'_, AppState>) -> Result<ExportStatus> {
@@ -179,7 +217,7 @@ pub async fn pick_folder(app: AppHandle) -> Result<Option<String>> {
 }
 
 /// Asks GitHub for the latest release (DESIGN §11.6): network only on this call and the
-/// opt-in weekly check. Never rejects: a failure is in `error`.
+/// automatic check. Never rejects: a failure is in `error`.
 #[tauri::command]
 pub async fn check_update(app: AppHandle, state: State<'_, AppState>) -> Result<CheckResult> {
     let current = app.package_info().version.to_string();

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { setLang } from './i18n'
-import { errorText, IDLE_UPDATE, nextUpdate, parseAppError, updateView, type UpdateState } from './update'
+import { errorText, IDLE_UPDATE, nextUpdate, parseAppError, ribbonView, updateView, type UpdateState } from './update'
 import type { UpdateCheck } from './types'
 
 const upToDate: UpdateCheck = { current: '0.1.0', latest: '0.1.0', newer: false, notes_url: null, error: null }
@@ -49,7 +49,7 @@ describe('update group (PLAN §24.5)', () => {
     expect(v.ready?.install).toEqual({ text: 'Install & restart', disabled: false })
     expect(v.result).toEqual({ text: "✗ Can't replace the app where it is", err: true, title: '/Applications' })
   })
-  it('the weekly `update` event shows the ready line without a click', () => {
+  it('the automatic `update` event shows the ready line without a click', () => {
     expect(updateView(run({ type: 'checked', check: ready }), '0.1.0').ready?.text).toBe('0.1.2 is ready')
   })
   it('turkish: no suffix glued to the version', () => {
@@ -77,5 +77,42 @@ describe('errors from the backend', () => {
       expect(errorText({ code, detail: '' })).toMatch(/^✗ \p{Lu}/u)
       setLang('en')
     }
+  })
+})
+
+describe('update ribbon on the main card (PLAN §25.2)', () => {
+  afterEach(() => setLang('en'))
+  it('nothing to show until a newer version is found', () => {
+    expect(ribbonView(IDLE_UPDATE, null)).toBeNull()
+    expect(ribbonView(run({ type: 'check' }), null)).toBeNull()
+    expect(ribbonView(run({ type: 'checked', check: upToDate }), null)).toBeNull()
+    expect(ribbonView(run({ type: 'checked', check: offline }), null)).toBeNull()
+  })
+  it('found: `↑ 0.1.2 ready [Update] [Later]`', () => {
+    expect(ribbonView(run({ type: 'checked', check: ready }), null)).toEqual({
+      version: '0.1.2',
+      text: '↑ 0.1.2 ready',
+      notesUrl: ready.notes_url,
+      install: { text: 'Update', disabled: false },
+      later: 'Later',
+      error: null,
+    })
+  })
+  it('[later] hides it for that version only', () => {
+    const s = run({ type: 'checked', check: ready })
+    expect(ribbonView(s, '0.1.2')).toBeNull()
+    expect(ribbonView(s, '0.1.1')?.version).toBe('0.1.2')
+  })
+  it('installing, then a failure says why on the ribbon (even if dismissed meanwhile)', () => {
+    const installing = run({ type: 'checked', check: ready }, { type: 'install' })
+    expect(ribbonView(installing, '0.1.2')?.install).toEqual({ text: 'Installing…', disabled: true })
+    const failed = nextUpdate(installing, { type: 'install-failed', error: { code: 'network', detail: 'reset' } })
+    expect(ribbonView(failed, null)?.error).toEqual({ text: "✗ Couldn't reach GitHub", title: 'reset' })
+    expect(ribbonView(failed, null)?.install.disabled).toBe(false)
+  })
+  it('turkish', () => {
+    setLang('tr')
+    const r = ribbonView(run({ type: 'checked', check: ready }), null)
+    expect([r?.text, r?.install.text, r?.later]).toEqual(['↑ 0.1.2 hazır', 'Güncelle', 'Sonra'])
   })
 })

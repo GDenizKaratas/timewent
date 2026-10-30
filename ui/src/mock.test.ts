@@ -203,11 +203,11 @@ describe('mock prefs', () => {
     expect(await api.get_prefs()).toEqual({
       always_on_top: true, peek_shortcut: 'Alt+Shift+Space', auto_track: false, auto_split_after_s: 1800, language: 'system',
       launch_at_login: true, // DESIGN §11.8: on by default
-      auto_export_dir: null, update_check_weekly: false,
+      auto_export_dir: null, update_check_auto: true, // PLAN §25.2: on by default
     })
     const next = {
       always_on_top: false, peek_shortcut: 'Ctrl+Alt+T', auto_track: true, auto_split_after_s: 900, language: 'tr' as const,
-      launch_at_login: false, auto_export_dir: '~/x', update_check_weekly: true,
+      launch_at_login: false, auto_export_dir: '~/x', update_check_auto: false,
     }
     expect(await api.set_prefs(next)).toEqual(next)
     expect(await api.get_prefs()).toEqual(next)
@@ -524,9 +524,9 @@ describe('mock PLAN §24', () => {
     expect(day.segments.every((s) => new Date(s.start_ms).getDate() === 6)).toBe(true)
     expect(day.segments.length).toBeGreaterThan(0)
   })
-  it('prefs: auto-save and weekly checks are off by default', async () => {
+  it('prefs: auto-save off, automatic update checks on by default', async () => {
     const p = await createMockBackend().get_prefs()
-    expect(p).toMatchObject({ auto_export_dir: null, update_check_weekly: false })
+    expect(p).toMatchObject({ auto_export_dir: null, update_check_auto: true })
   })
   it('check_update: up to date by default, 0.1.2 with the update flag', async () => {
     expect(await createMockBackend().check_update()).toEqual({ current: '0.1.0', latest: '0.1.0', newer: false, notes_url: null, error: null })

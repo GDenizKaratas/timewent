@@ -2,7 +2,7 @@
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "timewent",
   "mainBinaryName": "timewent",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "identifier": "dev.timewent.app",
   "build": {
     "devUrl": "http://localhost:1420",

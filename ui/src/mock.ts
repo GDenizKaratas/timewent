@@ -379,7 +379,7 @@ export function createMockBackend(
     auto_split_after_s: 1800,
     language: opts.language ?? 'system',
     auto_export_dir: null, // PLAN §24.3: off by default
-    update_check_weekly: false, // PLAN §24.5: off by default
+    update_check_auto: true, // PLAN §25.2: on by default
   }
   const lang = (): Lang =>
     prefs.language === 'system' ? (globalThis.navigator?.languages?.[0]?.toLowerCase().startsWith('tr') ? 'tr' : 'en') : prefs.language
@@ -564,6 +564,7 @@ export function createMockBackend(
     get_info: () =>
       later({ data_path: '~/Library/Application Support/dev.timewent.app/timewent.db (mock)', version }),
     open_accessibility_settings: () => Promise.resolve(),
+    reveal: () => Promise.resolve(),
     hide_window: () => Promise.resolve(),
     end_peek: () => Promise.resolve(), // no global key in a browser
     set_layout: () => Promise.resolve(),

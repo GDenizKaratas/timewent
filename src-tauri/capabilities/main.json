@@ -33,6 +33,7 @@
     "allow-check-update",
     "allow-install-update",
     "allow-open-url",
+    "allow-reveal",
     "core:window:allow-start-dragging",
     "core:window:allow-show",
     "core:window:allow-hide",

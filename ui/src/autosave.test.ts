@@ -5,7 +5,7 @@ import type { Prefs } from './types'
 
 const prefs: Prefs = {
   always_on_top: true, peek_shortcut: 'Alt+Shift+Space', auto_track: false, launch_at_login: true, auto_split_after_s: 1800,
-  language: 'system', auto_export_dir: null, update_check_weekly: false,
+  language: 'system', auto_export_dir: null, update_check_auto: false,
 }
 
 describe('auto-save (PLAN §24.3)', () => {

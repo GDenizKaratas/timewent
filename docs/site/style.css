@@ -1,0 +1,437 @@
+/* timewent download page. Palette, type and LED cells come straight from ui/src/styles.css.
+   Green = live/now only. Quantities soft white. Amber = passive. Red = away. */
+:root {
+  --bg: rgba(12, 12, 12, 0.94);
+  --border: #262626;
+  --fg: #d6d6d6;
+  --soft: #a9a9a9; /* quantities: lit meter cells */
+  --dim: #7a7a7a;
+  --faint: #4a4a4a;
+  --accent: #5fd068; /* live / now */
+  --passive: #d7a34a;
+  --away: #aa5555;
+  --ink: #0c0c0c; /* text on an inverted (hovered) button */
+  --hover: rgba(255, 255, 255, 0.045);
+  --top-row: rgba(255, 255, 255, 0.035);
+  --desk-a: #2b3440;
+  --desk-b: #4a3b4f;
+  --desk-c: #1d2229;
+  --font: ui-monospace, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
+  --radius: 10px;
+  --pad: 12px;
+  color-scheme: dark;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+[hidden] {
+  display: none !important;
+}
+
+html {
+  background: var(--desk-c);
+  -webkit-text-size-adjust: 100%;
+}
+body {
+  margin: 0;
+  min-height: 100vh;
+  color: var(--fg);
+  font: 14px/22px var(--font);
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+  background:
+    radial-gradient(120% 60% at 15% 0%, var(--desk-a), transparent 60%),
+    radial-gradient(100% 50% at 90% 100%, var(--desk-b), transparent 55%),
+    var(--desk-c);
+  background-attachment: fixed;
+  overflow-x: hidden;
+}
+
+a {
+  color: var(--fg);
+  text-decoration: underline;
+  text-decoration-color: var(--faint);
+  text-underline-offset: 3px;
+}
+a:hover {
+  text-decoration-color: var(--fg);
+}
+:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* ── layout ─────────────────────────────────────────────── */
+.wrap {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 0 16px;
+}
+
+/* ONE card per section, like the app: black, 1px border, outer radius only */
+.card {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 20px;
+  margin: 0 0 16px;
+}
+@media (max-width: 520px) {
+  .card {
+    padding: 16px var(--pad);
+  }
+}
+
+.dim { color: var(--dim); }
+.faint { color: var(--faint); }
+.live { color: var(--accent); }
+
+/* `# comment` section headers */
+h2 {
+  margin: 0 0 12px;
+  font: inherit;
+  font-weight: 700;
+  color: var(--fg);
+}
+h2::before {
+  content: '# ';
+  color: var(--faint);
+  font-weight: 400;
+}
+p {
+  margin: 0 0 10px;
+}
+p:last-child {
+  margin-bottom: 0;
+}
+
+/* ── top bar ────────────────────────────────────────────── */
+.top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 0;
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--fg);
+  text-decoration: none;
+}
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex: none;
+}
+
+/* EN · TR toggle, styled like the range tabs (session · today · week) */
+.lang {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--faint);
+}
+.lang button {
+  font: inherit;
+  color: var(--dim);
+  background: none;
+  border: 0;
+  padding: 2px 2px;
+  cursor: pointer;
+}
+.lang button:hover {
+  color: var(--fg);
+}
+.lang button[aria-pressed='true'] {
+  color: var(--fg);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+/* ── hero ───────────────────────────────────────────────── */
+.hero {
+  padding: 24px 0 8px;
+}
+h1 {
+  margin: 0;
+  font: inherit;
+  font-size: 32px;
+  line-height: 40px;
+  font-weight: 700;
+  letter-spacing: -0.5px;
+}
+.tagline {
+  margin: 6px 0 4px;
+  font-size: 18px;
+  color: var(--fg);
+}
+.lede {
+  color: var(--dim);
+  margin: 0 0 20px;
+}
+
+.shot {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: var(--radius);
+}
+.shot-hero {
+  margin: 8px 0 24px;
+}
+.shot-narrow {
+  max-width: 388px; /* screenshots are 2× of the 340px card + frame */
+  margin: 0 auto;
+}
+
+/* ── LED cells (meter + tape) ───────────────────────────── */
+.meter,
+.tape {
+  display: flex;
+  gap: 1px;
+  align-items: flex-end;
+}
+.meter {
+  height: 14px;
+  align-items: center;
+}
+.meter i,
+.tape i {
+  display: block;
+  flex: none;
+  width: 6px;
+  height: 10px;
+}
+.meter .on { background: var(--soft); }
+.meter .on.now { background: var(--accent); }
+.meter .off,
+.tape .away {
+  background-image: conic-gradient(currentColor 25%, transparent 0 50%, currentColor 0 75%, transparent 0);
+  background-size: 2px 2px;
+}
+.meter .off { color: var(--faint); }
+
+.tape {
+  height: 16px;
+  overflow: hidden;
+  margin: 0 0 16px;
+}
+.tape i { height: 14px; background: var(--soft); }
+.tape .p { background: var(--passive); height: 10px; }
+.tape .g { background: var(--dim); height: 6px; }
+.tape .away { color: var(--away); background-color: transparent; }
+.tape .gap { background: var(--faint); height: 2px; }
+.tape .now { background: var(--accent); animation: pulse 2.4s ease-in-out infinite; }
+@keyframes pulse {
+  50% { opacity: 0.55; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tape .now { animation: none; }
+}
+
+/* ── install command ────────────────────────────────────── */
+.cmd {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  margin: 0 0 12px;
+}
+.cmd code {
+  flex: 1;
+  min-width: 0;
+  display: block;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #080808;
+  color: var(--fg);
+  font: 13px/20px var(--font);
+  white-space: pre-wrap;
+  word-break: break-all;
+  -webkit-user-select: all;
+  user-select: all;
+}
+.cmd code::before {
+  content: '$ ';
+  color: var(--accent);
+}
+.cmd.plain code::before {
+  content: none;
+}
+
+/* one button language: faint 1px key-cap at rest, inverted on hover */
+.tbtn {
+  font: inherit;
+  font-size: 13px;
+  line-height: 22px;
+  min-height: 24px;
+  padding: 0 12px;
+  color: var(--fg);
+  background: transparent;
+  border: 1px solid var(--faint);
+  border-radius: 3px;
+  cursor: pointer;
+  white-space: nowrap;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.tbtn:hover {
+  background: var(--fg);
+  color: var(--ink);
+  border-color: var(--fg);
+}
+.tbtn:active {
+  background: var(--soft);
+  border-color: var(--soft);
+}
+.tbtn.done {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: transparent;
+}
+
+.steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: step;
+}
+.steps li {
+  counter-increment: step;
+  display: grid;
+  grid-template-columns: 28px 1fr;
+  margin: 0 0 4px;
+}
+.steps li::before {
+  content: counter(step) '.';
+  color: var(--faint);
+}
+kbd {
+  font: inherit;
+  padding: 0 5px;
+  border: 1px solid var(--faint);
+  border-radius: 3px;
+  color: var(--fg);
+}
+.note {
+  margin-top: 12px;
+  color: var(--dim);
+}
+
+/* ── points with a meter (what it does) ─────────────────── */
+.points {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.points li {
+  display: grid;
+  grid-template-columns: 70px 1fr;
+  gap: 12px;
+  padding: 6px 0;
+}
+.points li + li {
+  border-top: 1px solid var(--border);
+}
+.points .meter {
+  margin-top: 4px;
+}
+.points b {
+  font-weight: 700;
+  color: var(--fg);
+}
+.points span {
+  color: var(--dim);
+}
+
+.split {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 20px;
+  align-items: start;
+}
+@media (min-width: 700px) {
+  .split {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+/* never / only lists (privacy) */
+.ledger {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ledger li {
+  display: grid;
+  grid-template-columns: 20px 1fr;
+  padding: 2px 0;
+}
+.ledger .x { color: var(--away); }
+.ledger .ok { color: var(--accent); }
+
+/* the update ribbon, as it appears in the app */
+.ribbon {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px var(--pad);
+  margin: 4px 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #080808;
+}
+.ribbon .grow { flex: 1; }
+
+/* ── footer ─────────────────────────────────────────────── */
+footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  padding: 8px 0 32px;
+  color: var(--dim);
+}
+footer .sep {
+  color: var(--faint);
+}
+
+.steps .cmd {
+  margin: 8px 0 6px;
+}
+.ledger code,
+.note code {
+  overflow-wrap: anywhere;
+}
+.tape {
+  justify-content: flex-end; /* narrow screens clip the past, never "now" */
+}
+kbd {
+  white-space: nowrap;
+}
+.cmd .tbtn {
+  align-self: flex-start;
+  min-height: 42px; /* matches the one-line code box */
+}
+@media (max-width: 520px) {
+  .cmd {
+    flex-direction: column;
+  }
+  .cmd .tbtn {
+    align-self: stretch;
+    min-height: 36px;
+  }
+  .points li {
+    grid-template-columns: 1fr;
+    gap: 4px;
+  }
+}

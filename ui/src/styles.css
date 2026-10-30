@@ -965,8 +965,8 @@ hr.group { margin: 10px calc(-1 * var(--pad)); }
 .upd-line { min-width: 0; white-space: nowrap; margin-bottom: 2px; }
 .upd-ready { color: var(--fg); }
 .upd-notes .tbtn.link { border-color: transparent; padding: 0 4px; margin-left: -4px; }
-.upd-caveat { margin: 0 0 2px; }
-.upd-weekly { margin-top: 6px; }
+
+.upd-auto { margin-top: 6px; }
 /* the ⚙ dot: tiny, dim, top-right of the key-cap */
 .tbtn.icon-sm { position: relative; }
 .upd-dot {
@@ -979,3 +979,115 @@ hr.group { margin: 10px calc(-1 * var(--pad)); }
   background: var(--soft);
   pointer-events: none;
 }
+
+/* PLAN §25.1 settings groups: a row of tiny LED dots above each `# group`, a bit more air, and a
+   dim one-line hint beside the name — easier to tell apart, same terminal language */
+.grp-head {
+  display: flex;
+  align-items: baseline;
+  gap: 1ch;
+  min-width: 0;
+  margin: 12px 0 6px;
+  padding-top: 10px;
+  background: linear-gradient(to right, var(--faint) 2px, transparent 2px) top left / 5px 1px repeat-x;
+}
+.set-body > .grp:first-child > .grp-head,
+.set-body > .grp-head:first-child {
+  margin-top: 2px;
+  padding-top: 0;
+  background: none;
+}
+.grp-name { color: var(--dim); white-space: nowrap; }
+.grp-hint {
+  color: var(--faint);
+  font-size: 11px;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.grp.warn .grp-name { color: var(--away); }
+.quit.grp {
+  margin-top: 14px;
+  padding-top: 12px;
+  background: linear-gradient(to right, var(--faint) 2px, transparent 2px) top left / 5px 1px repeat-x;
+}
+
+/* PLAN §25.2 main card: permission to-do on top, update ribbon under the tape */
+.ax-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin: 0 0 8px;
+  color: var(--away);
+  white-space: nowrap;
+}
+.ax-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ribbon { margin-top: 8px; }
+.ribbon-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
+}
+.ribbon-line .tbtn.link { border-color: transparent; padding: 0 4px; margin-left: -4px; color: var(--fg); }
+.ribbon-led {
+  width: 6px;
+  height: 10px;
+  border-radius: 1px;
+  background: var(--accent);
+  flex: none;
+  animation: ribbon-arrive 1.2s ease-out 1;
+}
+@keyframes ribbon-arrive {
+  0% { opacity: 0.2; }
+  40% { opacity: 1; box-shadow: 0 0 6px var(--accent); }
+  100% { opacity: 1; box-shadow: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ribbon-led { animation: none; }
+}
+
+/* tape legend: one dim line under the axis while details are open, each label after its own cell */
+.tape-legend {
+  /* outside the tape-row grid, so it never pushes ▸ details around; starts where the tape starts */
+  width: 307px;
+  max-width: 100%;
+  margin-left: auto;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  margin: -2px 0 4px;
+  color: var(--faint);
+  font-size: 11px;
+  line-height: 16px;
+}
+.lg-item { display: inline-flex; align-items: flex-end; gap: 4px; white-space: nowrap; }
+.lg-item .led { transform: scale(0.75); transform-origin: bottom; margin-bottom: 3px; }
+
+/* history: Delete only on hover / keyboard focus, so the session names get the room */
+.hist-row { position: relative; }
+.hist-row .hist-del {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  background: var(--ink);
+  opacity: 0;
+}
+.hist-row:hover .hist-del,
+.hist-row:focus-within .hist-del,
+.hist-row.confirming .hist-del { opacity: 1; }
+.hist-row .hist-del:hover { background: var(--fg); }
+@media (hover: none) {
+  .hist-row .hist-del { opacity: 1; }
+}
+
+/* [Show in Finder] next to the data path and the last auto-save */
+.reveal { margin: 2px 0 4px; }
+.reveal .tbtn,
+.auto-saved .reveal-sm { min-height: 20px; line-height: 18px; padding: 0 6px; }
+.auto-saved { min-width: 0; gap: 8px; }
+.auto-saved .auto-status { min-width: 0; flex: 1; }

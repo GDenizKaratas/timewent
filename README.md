@@ -5,6 +5,8 @@ A tiny, local-first time tracker for macOS.<br>
 No timers, no tasks, no labels. Work as usual, then look.
 </p>
 
+<p align="center"><a href="https://gdenizkaratas.github.io/timewent">gdenizkaratas.github.io/timewent</a></p>
+
 <p align="center">
   <img src="docs/screenshots/hero.png" width="820" alt="timewent: a small pill showing what you're on now, and the panel showing where your time went">
 </p>
@@ -25,7 +27,8 @@ Silicon and Intel Macs, macOS 12+), puts timewent in **Applications** and opens 
 **First launch:** press **▶** in the pill, then allow **Accessibility** when macOS asks (that's
 how timewent sees file and page names). Peek any time with **`⌥⇧Space`**.
 
-**Update:** run the same line again. **Uninstall:** quit timewent, then
+**Update:** timewent checks once a day and shows `↑ 0.1.2 ready [Update]` on the panel: one
+click, nothing installs on its own. (Or run the same line again.) **Uninstall:** quit timewent, then
 
 ```sh
 rm -rf /Applications/timewent.app ~/Library/LaunchAgents/timewent.plist
@@ -67,7 +70,7 @@ how long you stayed focused, and when you walked away.
 | **CPU while tracking** | ~0.4% |
 | **CPU when stopped** | 0% (no background work) |
 | **Memory** | ~20 MB |
-| **Network** | only when you check for updates |
+| **Network** | one daily update check (can be turned off) |
 | **Keystrokes, screenshots, clipboard, page contents** | never read |
 
 Built with Tauri 2, Rust and vanilla TypeScript: no Electron, no framework, no telemetry.
@@ -111,7 +114,8 @@ Built with Tauri 2, Rust and vanilla TypeScript: no Electron, no framework, no t
 
 **Your own names:** group apps and sites into an activity (`Coding = VS Code + iTerm2`).
 **Auto-save:** every session can be written as JSON to a folder you choose.
-**Updates from inside the app:** Settings → General → *Check for updates*, then one click to install.
+**Updates from inside the app:** a daily check puts an *Update* line on the panel; one click installs.
+Turn it off in Settings → General.
 **English and Türkçe:** the language follows your Mac.
 
 ## Hand it to any LLM
@@ -142,9 +146,9 @@ re-derives your whole history. All the rules: [docs/DESIGN.md](docs/DESIGN.md).
 timewent reads **which app is in front, its window title, and the browser tab's URL**, plus *how
 many seconds ago* you last used the keyboard or mouse. There is no keyboard hook, so it cannot
 know what you typed. Data lives only in `~/Library/Application Support/dev.timewent.app/` and
-never leaves your Mac. The only network request asks GitHub for the latest version, and it is
-sent only when you press *Check for updates* (or if you turn on the weekly check, which is off by
-default).
+never leaves your Mac. The only network request asks GitHub for the latest version: once at launch and
+once a day (turn it off in Settings → General), or when you press *Check for updates*. It never
+installs anything without your click.
 
 macOS asks once for **Accessibility** (window titles) and **Automation** (browser URLs,
 Spotify/Music track names).
@@ -165,9 +169,10 @@ open target/release/bundle/macos/timewent.app
 
 Move it to `/Applications` if you like. Development: `npm run dev` · tests: `cargo test --workspace && npm test`.
 
-Locally built apps are ad-hoc signed, so macOS forgets the Accessibility grant after a rebuild. If
-file names disappear, toggle timewent off and on in *System Settings → Privacy & Security →
-Accessibility*.
+Without a signing certificate, local builds are ad-hoc signed, so macOS forgets the Accessibility
+grant after each rebuild (toggle timewent off and on in *System Settings → Privacy & Security →
+Accessibility*). Run `sh scripts/make-cert.sh` once: it makes a free self-signed certificate, and
+`npm run build` then signs every build with the same identity, so the grant stays.
 
 ## Roadmap
 

@@ -1,5 +1,5 @@
 //! Updates from inside the app (DESIGN §11.6). The only network timewent ever does, and only
-//! when asked (the button) or allowed (the weekly check): one GET of the latest release, and on
+//! when asked (the button) or allowed (the automatic check): one GET of the latest release, and on
 //! install one download of its zip. HTTPS through the system `curl`, so no TLS stack is
 //! compiled in. The rest — version compare, release parsing, bundle checks, the in-place
 //! swap — is plain code tested on temp folders.
@@ -18,8 +18,8 @@ pub const LATEST_URL: &str = "https://api.github.com/repos/GDenizKaratas/timewen
 pub const REPO_URL_PREFIX: &str = "https://github.com/GDenizKaratas/timewent/";
 pub const ASSET_NAME: &str = "timewent-macos-universal.zip";
 pub const BUNDLE_ID: &str = "dev.timewent.app";
-/// How often the opt-in weekly check runs.
-pub const WEEK_MS: i64 = 7 * 86_400_000;
+/// How often the automatic check runs (besides once at launch).
+pub const DAY_MS: i64 = 86_400_000;
 
 /// What `check_update` returns (DESIGN §11.10).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -421,15 +421,16 @@ pub fn install(
     Ok(target)
 }
 
-/// `{ "last_check_ms": … }` next to prefs: when the weekly check last ran.
+/// `{ "last_check_ms": … }` next to prefs: when the automatic check last ran.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct UpdateState {
     pub last_check_ms: i64,
 }
 
-/// The weekly check is due: the pref is on and a week has passed since the last one.
-pub fn weekly_due(enabled: bool, last_check_ms: i64, now_ms: i64) -> bool {
-    enabled && now_ms - last_check_ms >= WEEK_MS
+/// The automatic check is due: the pref is on, and this is launch or a day has passed since the
+/// last one.
+pub fn check_due(enabled: bool, at_launch: bool, last_check_ms: i64, now_ms: i64) -> bool {
+    enabled && (at_launch || now_ms - last_check_ms >= DAY_MS)
 }
 
 #[cfg(test)]
@@ -674,11 +675,12 @@ mod tests {
     }
 
     #[test]
-    fn the_weekly_check_runs_only_when_on_and_due() {
+    fn the_automatic_check_runs_at_launch_and_daily_only_when_on() {
         let now = 1_800_000_000_000;
-        assert!(!weekly_due(false, 0, now), "default off: never");
-        assert!(weekly_due(true, 0, now), "never checked");
-        assert!(!weekly_due(true, now - WEEK_MS + 1, now));
-        assert!(weekly_due(true, now - WEEK_MS, now));
+        assert!(!check_due(false, true, 0, now), "turned off: never");
+        assert!(check_due(true, true, now - 1, now), "every launch");
+        assert!(check_due(true, false, 0, now), "never checked");
+        assert!(!check_due(true, false, now - DAY_MS + 1, now));
+        assert!(check_due(true, false, now - DAY_MS, now));
     }
 }

@@ -17,6 +17,7 @@ const tauri: Backend = {
   set_config: (config) => invoke('set_config', { config }),
   get_info: () => invoke('get_info'),
   open_accessibility_settings: () => invoke('open_accessibility_settings'),
+  reveal: (which) => invoke('reveal', { which }),
   hide_window: () => invoke('hide_window'),
   quit_app: () => invoke('quit_app'),
   end_peek: () => invoke('end_peek'),
@@ -36,7 +37,7 @@ let mock: Promise<Backend> | undefined
 function backend(): Promise<Backend> {
   if (isTauri()) return Promise.resolve(tauri)
   // Dev-only hash flags pick a mock state: #fresh, #stopped, #away, #idle, #watching, #call, #noax, #auto,
-  // #tr / #en, #update (an update is available; default: up to date), #exporterr (last auto-save failed).
+  // #tr / #en, #update (an update is available; default: up to date; + #found = the automatic check found it), #exporterr (last auto-save failed).
   const hash = location.hash
   const flags = hash.slice(1).split(',')
   mock ??= import('./mock').then((m) =>
@@ -66,6 +67,7 @@ export const api: Backend = {
   set_config: (config) => backend().then((b) => b.set_config(config)),
   get_info: () => backend().then((b) => b.get_info()),
   open_accessibility_settings: () => backend().then((b) => b.open_accessibility_settings()),
+  reveal: (which) => backend().then((b) => b.reveal(which)),
   hide_window: () => backend().then((b) => b.hide_window()),
   quit_app: () => backend().then((b) => b.quit_app()),
   end_peek: () => backend().then((b) => b.end_peek()),

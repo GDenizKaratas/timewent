@@ -50,6 +50,35 @@ jobs:
       - name: Build universal app
         run: npx tauri build --target universal-apple-darwin
 
+      # PLAN §25.3: one stable identity, so macOS keeps the Accessibility grant across updates.
+      # A tag must be signed; a manual dev run may fall back to ad-hoc.
+      - name: Sign (timewent self-signed)
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          APP=target/universal-apple-darwin/release/bundle/macos/timewent.app
+          if [ -z "$MACOS_CERT_P12" ]; then
+            if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+              echo "::error::MACOS_CERT_P12 is not set; run scripts/make-cert.sh once"
+              exit 1
+            fi
+            echo "::warning::no signing certificate; this build stays ad-hoc signed"
+            exit 0
+          fi
+          KC="$RUNNER_TEMP/sign.keychain-db"
+          KP="$(openssl rand -hex 16)"
+          echo "$MACOS_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$KP" "$KC"
+          security set-keychain-settings -lut 3600 "$KC"
+          security unlock-keychain -p "$KP" "$KC"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KC" -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign >/dev/null
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KP" "$KC" >/dev/null
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          rm -f "$RUNNER_TEMP/cert.p12"
+          TIMEWENT_REQUIRE_SIGN=1 sh scripts/sign-app.sh "$APP"
+          codesign -d -r- "$APP"
+
       - name: Zip
         run: |
           cd target/universal-apple-darwin/release/bundle/macos

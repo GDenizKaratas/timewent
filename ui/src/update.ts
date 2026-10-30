@@ -80,3 +80,29 @@ export function updateView(s: UpdateState, version: string): UpdateView {
   else if (c && !ready) result = { text: t('up_to_date'), err: false, title: '' }
   return { version: `timewent ${version}`, check, result, ready }
 }
+
+export type RibbonView = {
+  version: string
+  text: string // `↑ 0.1.2 ready`
+  notesUrl: string | null
+  install: { text: string; disabled: boolean }
+  later: string
+  error: { text: string; title: string } | null
+}
+
+/** PLAN §25.2 the one-line ribbon on the main card. `dismissed` = the version `[later]` hid; an
+ *  install in progress or failed always shows (it answers the user's own click). */
+export function ribbonView(s: UpdateState, dismissed: string | null): RibbonView | null {
+  if (s.kind === 'idle' || s.kind === 'checking') return null
+  const c = s.check
+  if (!c.newer || !c.latest) return null
+  if (s.kind === 'checked' && dismissed === c.latest) return null
+  return {
+    version: c.latest,
+    text: `↑ ${t('ribbon_ready', { v: c.latest })}`,
+    notesUrl: c.notes_url,
+    install: { text: t(s.kind === 'installing' ? 'installing' : 'ribbon_update'), disabled: s.kind === 'installing' },
+    later: t('ribbon_later'),
+    error: s.kind === 'install-failed' ? { text: errorText(s.error), title: s.error.detail } : null,
+  }
+}

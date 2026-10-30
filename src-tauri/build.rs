@@ -28,6 +28,7 @@ const COMMANDS: &[&str] = &[
     "check_update",
     "install_update",
     "open_url",
+    "reveal",
 ];
 
 fn main() {

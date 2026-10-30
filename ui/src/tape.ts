@@ -1,5 +1,5 @@
 // Tape strip model: squeeze chronological segments into a fixed number of character cells.
-import { DICTS } from './i18n'
+import { DICTS, t, type Key } from './i18n'
 import type { Category, SegmentDto } from './types'
 
 export type Tone = 'active' | 'passive' | 'watching' | 'glance' | 'away' | 'gap' | 'screen_off' | 'asleep' | 'empty'
@@ -101,3 +101,20 @@ export const tapeClick = (_s: { detailsOpen: boolean; openSeg: number | null }, 
   detailsOpen: true,
   openSeg: seg,
 })
+
+const LEGEND: readonly [Exclude<Tone, 'empty'>, Key][] = [
+  ['active', 'lg_active'],
+  ['passive', 'lg_reading'],
+  ['watching', 'lg_watching'],
+  ['glance', 'lg_glance'],
+  ['away', 'lg_away'],
+  ['screen_off', 'lg_screen_off'],
+  ['asleep', 'lg_asleep'],
+  ['gap', 'lg_not_tracked'],
+]
+
+/** The one-line key under the open tape: only the kinds that are on it, always in this order. */
+export function legendItems(cells: readonly TapeCell[]): { tone: Exclude<Tone, 'empty'>; label: string }[] {
+  const on = new Set(cells.map((c) => c.tone))
+  return LEGEND.filter(([tone]) => on.has(tone)).map(([tone, key]) => ({ tone, label: t(key) }))
+}

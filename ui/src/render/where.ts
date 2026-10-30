@@ -12,9 +12,10 @@ export function renderWhere(
   on: { toggleAll: () => void; toggleDetails: (key: string) => void },
   showingAll: boolean,
   allDetails: ReadonlySet<string>, // rows showing every detail (past the cap of 5)
+  emptyText: string = t('nothing_tracked'), // not tracking, live range: says how to start
 ) {
   if (s.rows.length === 0) {
-    el.replaceChildren(h('div', { class: 'empty' }, t('nothing_tracked')))
+    el.replaceChildren(h('div', { class: 'empty' }, emptyText))
     return
   }
   el.style.setProperty('--time-ch', `${timeColumnCh(s.rows)}ch`)

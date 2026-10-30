@@ -25,7 +25,7 @@ pub struct AppState {
     prefs_path: PathBuf,
     /// Last window top-left, kept across launches (DESIGN §11.8: "starts at its last position").
     window_path: PathBuf,
-    /// When the update check last ran (DESIGN §11.6), for the opt-in weekly one.
+    /// When the update check last ran (DESIGN §11.6), for the automatic one.
     update_path: PathBuf,
     pub peek: Mutex<Peek>,
     /// As last reported by the ui (`set_layout`).
@@ -190,38 +190,46 @@ impl AppState {
     }
 }
 
-/// The opt-in weekly update check (DESIGN §11.6): wakes once a day; does network only when
-/// `update_check_weekly` is on and a week has passed. A newer release is announced to the ui
-/// as the `update` event, with the `check_update` payload.
-pub fn spawn_weekly_update_check(app: &AppHandle) {
+/// The automatic update check (DESIGN §11.6): once shortly after launch (the ui is listening by
+/// then), then whenever a day has passed, looked at hourly so a sleeping Mac doesn't push it
+/// back. Network only while `update_check_auto` is on. A newer release is announced to the ui
+/// as the `update` event, with the `check_update` payload; nothing is installed.
+pub fn spawn_update_check(app: &AppHandle) {
     use tauri::{Emitter, Manager};
-    const DAY: std::time::Duration = std::time::Duration::from_secs(86_400);
+    const FIRST: std::time::Duration = std::time::Duration::from_secs(15);
+    const HOUR: std::time::Duration = std::time::Duration::from_secs(3_600);
     let app = app.clone();
     let spawned = std::thread::Builder::new()
         .name("timewent-update-check".into())
-        .spawn(move || loop {
-            if let Some(state) = app.try_state::<AppState>() {
-                let due = crate::update::weekly_due(
-                    state.prefs().update_check_weekly,
-                    state.last_update_check_ms(),
-                    crate::clock::now_ms(),
-                );
-                if due {
-                    let result = crate::update::check(&app.package_info().version.to_string());
-                    if result.error.is_none() {
-                        state.note_update_check();
-                    }
-                    if result.newer {
-                        if let Err(e) = app.emit("update", &result) {
-                            eprintln!("timewent: update event: {e}");
+        .spawn(move || {
+            std::thread::sleep(FIRST);
+            let mut at_launch = true;
+            loop {
+                if let Some(state) = app.try_state::<AppState>() {
+                    let due = crate::update::check_due(
+                        state.prefs().update_check_auto,
+                        at_launch,
+                        state.last_update_check_ms(),
+                        crate::clock::now_ms(),
+                    );
+                    if due {
+                        let result = crate::update::check(&app.package_info().version.to_string());
+                        if result.error.is_none() {
+                            state.note_update_check();
+                        }
+                        if result.newer {
+                            if let Err(e) = app.emit("update", &result) {
+                                eprintln!("timewent: update event: {e}");
+                            }
                         }
                     }
                 }
+                at_launch = false;
+                std::thread::sleep(HOUR);
             }
-            std::thread::sleep(DAY);
         });
     if let Err(e) = spawned {
-        eprintln!("timewent: weekly update check: {e}");
+        eprintln!("timewent: update check: {e}");
     }
 }
 

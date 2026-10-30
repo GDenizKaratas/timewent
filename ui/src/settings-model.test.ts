@@ -126,7 +126,7 @@ describe('threshold rows (DESIGN §11.6: human labels, units in words, raw key o
 describe('behaviour toggles (DESIGN §11.8 open at login)', () => {
   const prefs: Prefs = {
     always_on_top: true, peek_shortcut: 'Alt+Shift+Space', auto_track: false, auto_split_after_s: 1800, language: 'system',
-    launch_at_login: true, auto_export_dir: null, update_check_weekly: false,
+    launch_at_login: true, auto_export_dir: null, update_check_auto: false,
   }
   it('open at login comes first in # Behaviour, then auto start', () => {
     expect(BEHAVIOUR_PREFS.map((b) => b.pref)).toEqual(['launch_at_login', 'auto_track'])

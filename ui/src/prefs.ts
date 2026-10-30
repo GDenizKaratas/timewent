@@ -31,5 +31,21 @@ export function saveFlag(key: string, value: boolean, store: Store = defaultStor
   }
 }
 
+export function loadText(key: string, store: Store = defaultStore()): string | null {
+  try {
+    return store?.getItem(PREFIX + key) ?? null
+  } catch {
+    return null
+  }
+}
+
+export function saveText(key: string, value: string, store: Store = defaultStore()): void {
+  try {
+    store?.setItem(PREFIX + key, value)
+  } catch {
+    // a convenience, not state — losing it is fine
+  }
+}
+
 /** `▸ details` closed, `▾ details` open. */
 export const detailsLabel = (open: boolean): string => `${open ? '▾' : '▸'} ${t('details')}`

@@ -114,7 +114,7 @@ export type Prefs = {
   auto_split_after_s: number // DESIGN §11.7, ≥ 300
   language: 'system' | 'en' | 'tr'
   auto_export_dir: string | null // PLAN §24.3: null = off
-  update_check_weekly: boolean // PLAN §24.5: default false
+  update_check_auto: boolean // PLAN §25.2: daily, default true
 }
 
 // Config is the core `Config` serde shape verbatim (DESIGN §6.5; checked against
@@ -169,6 +169,7 @@ export interface Backend {
   set_config(config: Config): Promise<Config>
   get_info(): Promise<Info>
   open_accessibility_settings(): Promise<void>
+  reveal(which: 'data' | 'export'): Promise<void> // [Show in Finder]: the backend picks the path
   hide_window(): Promise<void>
   quit_app(): Promise<void> // ends any open session cleanly, then exits
     end_peek(): Promise<void> // esc during a peek: one step down — the pill, still focused

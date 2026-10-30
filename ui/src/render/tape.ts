@@ -3,13 +3,20 @@
 import { h } from '../dom'
 import { clockRange, clockTime } from '../format'
 import { t } from '../i18n'
-import { tapeCells, tapeGlyph, TAPE_COMPACT, type Tone } from '../tape'
+import { legendItems, tapeCells, tapeGlyph, TAPE_COMPACT, type Tone } from '../tape'
 import type { SegmentDto } from '../types'
 
 const ledCell = (tone: Tone) => h('i', { class: `led tone-${tone}` })
 
-/** Fills the strip and its axis; returns the time span (`13:57–15:41`) for the row tooltip. */
-export function renderTape(strip: HTMLElement, axis: HTMLElement, segments: readonly SegmentDto[], live: boolean): string {
+/** Fills the strip, its axis and its legend; returns the time span (`13:57–15:41`) for the row
+ *  tooltip. The legend names only the kinds on the strip, each beside its own LED cell. */
+export function renderTape(
+  strip: HTMLElement,
+  axis: HTMLElement,
+  legend: HTMLElement,
+  segments: readonly SegmentDto[],
+  live: boolean,
+): string {
   const cells = tapeCells(segments, TAPE_COMPACT, undefined, undefined, live)
   strip.setAttribute('role', 'img')
   strip.setAttribute('aria-label', `timeline ${cells.map((c) => tapeGlyph(c.tone)).join('')}`)
@@ -26,6 +33,7 @@ export function renderTape(strip: HTMLElement, axis: HTMLElement, segments: read
       return cell
     }),
   )
+  legend.replaceChildren(...legendItems(cells).map((x) => h('span', { class: 'lg-item' }, ledCell(x.tone), x.label)))
   const first = segments[0]
   const last = segments[segments.length - 1]
   axis.replaceChildren(h('span', null, first ? clockTime(first.start_ms) : ''), h('span', null, last ? clockTime(last.end_ms) : ''))

@@ -15,8 +15,8 @@ how the app behaves.
 3. **Metadata only.** No screenshots, no keystrokes, no clipboard reads, no page or file contents.
    Input is measured as *seconds since the last event* per event type, so the app is
    structurally unable to log keys.
-4. **Local only.** Data never leaves the Mac. The only network call is the update check: when
-   you press `Check for updates`, or once a week if you turn that on (off by default).
+4. **Local only.** Data never leaves the Mac. The only network call is the update check: at launch and
+   once a day (on by default; it only announces, never installs), and when you press `Check for updates`.
 5. **Raw ≠ interpreted.** Raw samples are stored and never changed. Everything you see is derived
    by a pure, deterministic function `f(samples, config)` and is recomputed whenever the config
    changes — including for past sessions.
@@ -376,7 +376,8 @@ The dot is green when active or watching, amber when reading, red when away
 (`Away · since 14:48`). While watching, line 2 says `Watching` or `In a call` instead of the
 detail. Not
 tracking, line 1 reads `○ timewent` and line 2 `Today 3:12:00 in use`, `space to start`, or
-`Ended · in use 1:21:15`. Without Accessibility, line 2 offers `Allow accessibility ↗`. Clicking
+`Ended · in use 1:21:15`. Without Accessibility, line 2 offers `Allow accessibility ↗`, and the panel opens with one red
+line on top: `⚠ File names are off: allow access  [Open]`. Clicking
 the text toggles the panel; dragging more than 4 px moves the window.
 
 ### 11.2 The panel
@@ -399,9 +400,12 @@ Session · Today · Week                 [Copy] [Download] [⚙]
   watching lit like active with a faint scanline; hatched red: away; screen off a dark hollow
   full-height cell; asleep a hollow low cell; not tracked a dot). Clicking a cell opens details
   and selects that segment.
-- `▸ Details` (state remembered) adds the tape's time axis, away and up to two ♪ lines, and
+- `▸ Details` (state remembered) adds the tape's time axis, a one-line legend under it (each kind
+  on the tape beside its own small cell: `Active · Reading · Away · Screen off`), away and up to two ♪ lines, and
   recent activity (what, when, how long; latest first; its own scroll box; screen off and asleep
   are named, dimmed). Opening a recent item shows its explanation.
+- An empty range says `# nothing tracked in this range yet`; when not tracking and not looking at
+  the past it says how to start: `# nothing here yet. press ▶ or space to start`.
 - Ranges: Session (current or last), Today, Week (since Monday). Default is Today in auto mode,
   Session otherwise; a choice holds until relaunch.
 - **Copy** puts the report JSON of the range on screen on the clipboard; **Download** saves it as
@@ -430,7 +434,7 @@ one), exactly like a past session; Copy and Download then use that range.
 
 Below it, past sessions, newest first, 20 at a time: date, time range, in-use time and top row.
 Clicking a row opens that session's report, with a strip on top
-(`06.10 · 02:21–04:51  [← History]`); esc returns to the list. `Delete` asks inline and removes the
+(`06.10 · 02:21–04:51  [← History]`); esc returns to the list. `Delete` appears on hover or keyboard focus (so names get the room) and asks inline and removes the
 session, its raw samples and its screen events permanently; the open session cannot be deleted.
 Nothing is ever deleted any other way.
 
@@ -439,20 +443,32 @@ Nothing is ever deleted any other way.
 a manual stop, an auto split, quit, or one left open by a crash and closed at the next launch —
 is written as its session report to `{folder}/timewent-YYYY-MM-DD-HHMM-s{id}.json` (local start
 time), in the background. `~` is the home folder and the folder is created if missing. Below,
-dim: `Last saved {file}`, or the error in dim red; a failure never interrupts anything. The data
-path and version sit at the bottom.
+dim: `Last saved {file}  [Show in Finder]`, or the error in dim red; a failure never interrupts
+anything. The data path with `[Show in Finder]` and the version sit at the bottom. The backend
+decides what Show in Finder opens (the database file, or the last saved file / the folder); the ui
+never passes a path.
 
 ### 11.6 Settings
-Tabs: **General** (language, keep on top, open at login, auto start, count timewent itself, peek
-key, update, quit), **Tracking** (passive after, away after, auto split; the rest under `▸ Advanced`),
-**Activities**, **History**, **Keys**. Labels are human, with units in words; the raw setting name
-is only in the tooltip.
+Tabs: **General** (`# permissions` first and only when one is missing, then `# look`: language,
+keep on top; `# behaviour`: open at login, auto start, count timewent itself; `# update`; quit
+last), **Tracking** (passive after, away after, auto split; the rest under `▸ Advanced`),
+**Activities**, **History**, **Keys** (`# peek key` with `[Change] [Reset]`, then the `# keys`
+list). Labels are human, with units in words; the raw setting name is only in the tooltip.
+Each group starts with a row of tiny LED dots, its `# name`, and a dim one-line hint beside it
+(`# update  Checks daily, always asks`).
 
 `# update` (General): `timewent 0.1.0  [Check for updates]`. The answer is `Up to date`, or
-`0.1.2 is ready  [Install & restart]` with `What's new ↗` (the release page) and the dim comment
-`# macOS will ask for accessibility again after updating`. `[ ] Check weekly` is off by default;
-when on, a check runs at most once a week and a newer version puts a small dot on ⚙ and the ready
-line in General.
+`0.1.2 is ready  [Install & restart]` with `What's new ↗` (the release page).
+`[x] Check for updates automatically` is on by default: a check runs about 15 s after launch and
+then whenever a day has passed. A newer version shows a one-line ribbon under the tape on the main
+card, `↑ 0.1.2 ready ↗  [Update]  [Later]` (the version links to the release notes; a green LED
+cell lights once as it appears), puts a small dot on ⚙, and the ready line in General. `[Later]`
+hides the ribbon for that version only. Nothing is installed without a click.
+
+Releases are signed with timewent's own self-signed certificate (`timewent self-signed`), so every
+version has the same code identity and macOS keeps the Accessibility grant across updates. It is
+not notarized: install.sh clears the download flag; a browser download needs right-click → Open
+once.
 
 A check is one HTTPS request for the latest GitHub release of `GDenizKaratas/timewent`; its tag
 (`vX.Y.Z`) is compared with the app's version. Install downloads the release's
@@ -489,6 +505,7 @@ capital; the brand `timewent`, comment lines, units, key-cap names and data stay
 | `export_json(range, path)`, `export_json_string(range)`, `copy_json(range)` | the report as a file, a string, or on the clipboard (native) |
 | `get_config`, `set_config`, `get_prefs`, `set_prefs`, `seen_sources`, `get_info` | settings |
 | `export_status()`, `pick_folder()` | auto-save: the last saved path or `{ code, detail }` error; native folder picker |
+| `reveal(which)` | `'data'` or `'export'`: Show in Finder; the backend picks the path |
 | `check_update()`, `install_update()`, `open_url(url)` | updates: `{ current, latest, newer, notes_url, error }`; install rejects with `{ code, detail }` as JSON; open a page of this repository only |
 | `set_layout`, `resize_window`, `hide_window`, `end_peek`, `quit_app`, `open_accessibility_settings` | window and app |
 
@@ -498,7 +515,7 @@ month; `from`/`to` inclusive local `YYYY-MM-DD`). Calendar ranges are resolved i
 zone by the app, never in core. Presence is `active · passive · watching · away`, and
 `current.watching_label` is `watching · call · null`. View totals include `watching_ms`,
 `screen_off_ms` and `asleep_ms`; segment kinds are `focus · glance · away · gap · screen_off ·
-asleep`. The backend emits a `peek` event `{ open, mode }` and, from the weekly check, an `update`
+asleep`. The backend emits a `peek` event `{ open, mode }` and, from the automatic check, an `update`
 event with the `check_update` payload.
 
 ### 11.11 Keys
@@ -520,7 +537,7 @@ event with the `check_update` payload.
 
 Everything lives in `~/Library/Application Support/dev.timewent.app/`: `timewent.db` (SQLite),
 `config.json` (analysis settings), `prefs.json` (app preferences), `window.json` (last position),
-`update.json` (when the weekly update check last ran).
+`update.json` (when the automatic update check last ran).
 
 | table | content |
 |---|---|

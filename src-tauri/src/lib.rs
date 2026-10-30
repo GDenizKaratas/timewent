@@ -72,6 +72,7 @@ pub fn run() {
             commands::set_config,
             commands::get_info,
             commands::open_accessibility_settings,
+            commands::reveal,
             commands::get_prefs,
             commands::set_prefs,
             commands::hide_window,
@@ -213,7 +214,7 @@ fn setup(app: &mut App) -> error::Result<()> {
         app.state::<AppState>().start(&handle, false)?;
     }
     tray::sync(&handle);
-    state::spawn_weekly_update_check(&handle);
+    state::spawn_update_check(&handle);
     Ok(())
 }
 

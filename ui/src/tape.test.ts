@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { compactCount, segmentTone, TAPE_COMPACT, tapeCells, tapeClick, tapeGlyph, type Tone } from './tape'
+import { compactCount, legendItems, segmentTone, TAPE_COMPACT, tapeCells, tapeClick, tapeGlyph, type TapeCell, type Tone } from './tape'
+import { setLang } from './i18n'
 import { MIN, seg } from './testkit'
 
 describe('tapeCells', () => {
@@ -124,5 +125,24 @@ describe('tapeClick: a cell opens details and selects that segment', () => {
   it('already open: just selects (never toggles off)', () => {
     expect(tapeClick({ detailsOpen: true, openSeg: 4 }, 4)).toEqual({ detailsOpen: true, openSeg: 4 })
     expect(tapeClick({ detailsOpen: true, openSeg: 2 }, 7)).toEqual({ detailsOpen: true, openSeg: 7 })
+  })
+})
+
+describe('tape legend under the axis (details open)', () => {
+  const cell = (tone: Tone, live = false): TapeCell => ({ tone, category: null, index: 0, live })
+  it('names only the kinds on the tape, in a fixed order', () => {
+    const cells = [cell('away'), cell('active'), cell('active'), cell('passive'), cell('empty')]
+    expect(legendItems(cells).map((x) => x.tone)).toEqual(['active', 'passive', 'away'])
+  })
+  it('the live cell counts as its own tone; empty cells never show', () => {
+    expect(legendItems([cell('active', true)]).map((x) => x.tone)).toEqual(['active'])
+    expect(legendItems([cell('empty')])).toEqual([])
+  })
+  it('labels in both languages', () => {
+    const cells = [cell('screen_off'), cell('passive'), cell('gap')]
+    expect(legendItems(cells).map((x) => x.label)).toEqual(['Reading', 'Screen off', 'Not tracked'])
+    setLang('tr')
+    expect(legendItems(cells).map((x) => x.label)).toEqual(['Okuma', 'Ekran kapalı', 'Kayıt yok'])
+    setLang('en')
   })
 })

@@ -1,7 +1,7 @@
 {
   "name": "timewent",
   "private": true,
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "see where your time went.",
   "license": "MIT",
   "scripts": {
@@ -9,7 +9,7 @@
     "predev": "sh scripts/preflight.sh",
     "dev": "tauri dev",
     "prebuild": "sh scripts/preflight.sh",
-    "build": "tauri build",
+    "build": "tauri build && sh scripts/sign-app.sh target/release/bundle/macos/timewent.app",
     "test": "npm --prefix ui test",
     "tauri": "tauri"
   },

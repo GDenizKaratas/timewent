@@ -23,7 +23,8 @@ import { renderTape } from './render/tape'
 import { renderHow } from './render/how'
 import { tapeClick } from './tape'
 import { renderLine } from './render/line'
-import { detailsLabel, loadFlag, saveFlag } from './prefs'
+import { detailsLabel, loadFlag, loadText, saveFlag, saveText } from './prefs'
+import { ribbonView, type UpdateState } from './update'
 import { renderWhere } from './render/where'
 import type { Prefs, Range, SessionMeta, SessionOverview, Status, UpdateCheck, View } from './types'
 import {
@@ -113,6 +114,7 @@ export function startApp(root: HTMLElement, initial: { mode?: Mode; settings?: b
   // the tape lives in the disclosure row: `▸ details  ▮▮▮▮░░▮▮█`; its axis shows only when open
   const tapeEl = h('div', { class: 'tape' })
   const axisEl = h('div', { class: 'tape-axis' })
+  const legendEl = h('div', { class: 'tape-legend' }) // which cell is which; only while open
   const tapeRow = h('div', { class: 'tape-row' }, detailsBtn, tapeEl, h('span'), axisEl)
   // inside details: away + ♪ | recent activity (own scroll)
   const howEl = h('div', { class: 'how' })
@@ -140,6 +142,7 @@ export function startApp(root: HTMLElement, initial: { mode?: Mode; settings?: b
     sentenceEl,
     h('hr', { class: 'group' }),
     tapeRow,
+    legendEl,
     detailsEl,
   )
   let detailsOpen = loadFlag('details', false)
@@ -147,7 +150,7 @@ export function startApp(root: HTMLElement, initial: { mode?: Mode; settings?: b
     detailsBtn.textContent = detailsLabel(detailsOpen)
     detailsBtn.setAttribute('aria-expanded', String(detailsOpen))
     detailsEl.hidden = !detailsOpen
-    axisEl.hidden = !detailsOpen // collapsed: no axis — the span is the row tooltip
+    axisEl.hidden = legendEl.hidden = !detailsOpen // collapsed: no axis — the span is the row tooltip
   }
   paintDetails()
   onLangChange(paintDetails)
@@ -172,7 +175,48 @@ export function startApp(root: HTMLElement, initial: { mode?: Mode; settings?: b
   onLangChange(() => (pastBack.textContent = t('back_history')))
   const pastEl = h('div', { class: 'past-strip' }, pastLabel, h('span', { class: 'grow' }), pastBack)
   pastEl.hidden = true
-  const main = h('div', { class: 'pane pane-main' }, pastEl, receiptEl, notice, fresh, sections)
+  // PLAN §25.2: a missing Accessibility grant is a to-do, so it sits at the top of the panel
+  const axOpen = tbtn(t('ax_line_open'), { title: t('ax_line_title'), onclick: () => void api.open_accessibility_settings().catch(fail) })
+  const axText = h('span', { class: 'ax-text' }, T('ax_line'))
+  const axEl = h('div', { class: 'ax-line', title: t('ax_line_title') }, axText, h('span', { class: 'grow' }), axOpen)
+  onLangChange(() => {
+    axOpen.textContent = t('ax_line_open')
+    axOpen.title = axEl.title = t('ax_line_title')
+  })
+  axEl.hidden = true
+  // PLAN §25.2: `↑ 0.1.2 ready  [Update] [Later]` under the tape when the automatic check found one
+  const ribbonEl = h('div', { class: 'ribbon' })
+  ribbonEl.hidden = true
+  let updateState: UpdateState | null = null
+  function paintRibbon() {
+    const r = updateState ? ribbonView(updateState, loadText('update.later')) : null
+    ribbonEl.hidden = !r
+    ribbonEl.replaceChildren()
+    if (r) {
+      const notes = r.notesUrl
+      const label = notes
+        ? tbtn(`${r.text} ↗`, { kind: 'quiet', cls: 'text link', title: notes, onclick: () => void openExternal(notes).catch(fail) })
+        : h('span', null, r.text)
+      const install = tbtn(r.install.text, { kind: 'primary', title: t('ribbon_update_title'), onclick: () => settings.install() })
+      install.disabled = r.install.disabled
+      const later = tbtn(r.later, {
+        kind: 'quiet',
+        title: t('ribbon_later_title'),
+        onclick: () => {
+          saveText('update.later', r.version)
+          paintRibbon()
+        },
+      })
+      later.hidden = r.install.disabled
+      ribbonEl.append(
+        h('div', { class: 'ribbon-line' }, h('i', { class: 'ribbon-led', attrs: { 'aria-hidden': 'true' } }), label, h('span', { class: 'grow' }), install, later),
+        r.error ? h('div', { class: 'upd-result err', title: r.error.title }, r.error.text) : '',
+      )
+    }
+    fit()
+  }
+  onLangChange(paintRibbon)
+  const main = h('div', { class: 'pane pane-main' }, axEl, pastEl, receiptEl, notice, fresh, sections, ribbonEl)
   const settingsEl = h('div', { class: 'pane pane-settings' })
   const settings = createSettings(settingsEl, {
     back: () => closeSettings(),
@@ -200,10 +244,15 @@ export function startApp(root: HTMLElement, initial: { mode?: Mode; settings?: b
     openRange: (r) => openPastRange(r),
     exportStatus: () => api.export_status(),
     pickFolder: () => api.pick_folder(),
+    reveal: (which) => void api.reveal(which).catch(fail),
     checkUpdate: () => api.check_update(),
     installUpdate: () => api.install_update(),
     openExternal: (url) => void openExternal(url).catch(fail),
     updateSeen: () => footer.setDot(false),
+    updateChanged: (u) => {
+      updateState = u
+      paintRibbon()
+    },
     now: () => Date.now(),
   })
   const body = h('div', { class: 'body' }, main, settingsEl)
@@ -329,6 +378,10 @@ export function startApp(root: HTMLElement, initial: { mode?: Mode; settings?: b
     const prev = state.status
     state.status = st
     paintPill()
+    if (axEl.hidden !== st.permissions.accessibility) {
+      axEl.hidden = st.permissions.accessibility
+      fit()
+    }
     cursor.hidden = !st.tracking // green = live: the cursor only blinks while tracking
     // A session started or stopped elsewhere (tray) → refresh what we show.
     if (prev?.tracking && !st.tracking && prev.session_id !== null) showReceipt(prev.session_id)
@@ -427,7 +480,8 @@ export function startApp(root: HTMLElement, initial: { mode?: Mode; settings?: b
     const scroll = body.scrollTop
     const actScroll = actEl.scrollTop
     const summary = whereSummary(v, { limit: TOP_ROWS, showAll: state.showAll, liveKey: liveKey(state.status, effectiveRange()) }, METER_CELLS)
-    renderWhere(whereEl, summary, state.openRows, { toggleAll, toggleDetails }, state.showAll, state.allDetails)
+    const empty = t(!state.past && !state.status?.tracking ? 'nothing_yet' : 'nothing_tracked')
+    renderWhere(whereEl, summary, state.openRows, { toggleAll, toggleDetails }, state.showAll, state.allDetails, empty)
     const how = howLines(v)
     renderHow(howEl, how)
     howRule.hidden = how.length === 0
@@ -435,7 +489,7 @@ export function startApp(root: HTMLElement, initial: { mode?: Mode; settings?: b
     renderLine(sentenceEl, sentence?.parts ?? [])
     sentenceEl.title = sentence?.title ?? ''
     sentenceEl.hidden = !sentence
-    tapeRow.title = renderTape(tapeEl, axisEl, v.segments, rangeIsLive(state.status, effectiveRange()))
+    tapeRow.title = renderTape(tapeEl, axisEl, legendEl, v.segments, rangeIsLive(state.status, effectiveRange()))
     renderActivity(actEl, recentActivity(v), state.openSeg)
     body.scrollTop = scroll
     actEl.scrollTop = actScroll
@@ -694,8 +748,9 @@ export function startApp(root: HTMLElement, initial: { mode?: Mode; settings?: b
     void setMode(open ? 'expanded' : fromLayout(mode), 'backend')
   })
 
-  // ── updates (PLAN §24.5) ───────────────────────────────────────────
-  // The weekly check found a newer version: a dim dot on ⚙, and the ready line in General.
+  // ── updates (PLAN §24.5, §25.2) ────────────────────────────────────
+  // The automatic check found a newer version: the ribbon on the main card, a dot on ⚙, and the
+  // ready line in General.
   const updateFound = (c: UpdateCheck) => {
     if (!c.newer) return
     const visible = state.mode === 'expanded' && state.pane === 'settings'
@@ -703,8 +758,8 @@ export function startApp(root: HTMLElement, initial: { mode?: Mode; settings?: b
     settings.pushUpdate(c, visible)
   }
   void onUpdate(updateFound)
-  // browser preview: `#update,weekly` behaves as if the weekly check had just found one
-  if (!isTauri() && /weekly/.test(location.hash)) void api.check_update().then(updateFound).catch(fail)
+  // browser preview: `#update,found` behaves as if the automatic check had just found one
+  if (!isTauri() && /found/.test(location.hash)) void api.check_update().then(updateFound).catch(fail)
 
   // ── language (DESIGN §11.9) ───────────────────────────────────────
   // Static chrome relabels itself (T nodes); dynamic parts are re-rendered here. The backend

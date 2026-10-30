@@ -326,3 +326,47 @@ mod tests {
         assert_eq!(err.code, Code::NotWritable, "{}", err.detail);
     }
 }
+
+/// What `[Show in Finder]` opens (DESIGN §11.5): the last saved file if it still exists, else the
+/// auto-save folder. `None` when there is nothing to show. The ui names only *which*, never a path.
+pub fn reveal_export_target(
+    last_export_path: Option<&str>,
+    dir: Option<&str>,
+    home: Option<&Path>,
+    exists: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    let last = last_export_path.map(PathBuf::from).filter(|p| exists(p));
+    last.or_else(|| {
+        dir.map(|d| expand_home(d.trim(), home))
+            .filter(|p| p.is_absolute() && exists(p))
+    })
+}
+
+#[cfg(test)]
+mod reveal_tests {
+    use super::*;
+
+    #[test]
+    fn shows_the_last_file_then_the_folder_then_nothing() {
+        let home = Path::new("/Users/me");
+        let all = |_: &Path| true;
+        let none = |_: &Path| false;
+        let only_dir = |p: &Path| p == Path::new("/Users/me/Documents/timewent");
+        let last = Some("/Users/me/Documents/timewent/a.json");
+        let dir = Some("~/Documents/timewent");
+        assert_eq!(
+            reveal_export_target(last, dir, Some(home), all),
+            Some(PathBuf::from("/Users/me/Documents/timewent/a.json"))
+        );
+        assert_eq!(
+            reveal_export_target(last, dir, Some(home), only_dir),
+            Some(PathBuf::from("/Users/me/Documents/timewent"))
+        );
+        assert_eq!(reveal_export_target(last, dir, Some(home), none), None);
+        assert_eq!(reveal_export_target(None, None, Some(home), all), None);
+        assert_eq!(
+            reveal_export_target(None, Some("relative"), Some(home), all),
+            None
+        );
+    }
+}

@@ -41,10 +41,12 @@ export type SettingsDeps = {
   openRange: (r: Range) => void // PLAN §24.4: this month, last month, all, picked dates → the panel
   exportStatus: () => Promise<ExportStatus> // PLAN §24.3
   pickFolder: () => Promise<string | null>
+  reveal: (which: 'data' | 'export') => void
   checkUpdate: () => Promise<UpdateCheck> // PLAN §24.5
   installUpdate: () => Promise<void>
   openExternal: (url: string) => void
   updateSeen: () => void // the ⚙ dot goes out once the ready line has been shown
+  updateChanged: (s: UpdateState) => void // PLAN §25.2: the main-card ribbon follows the same state
   now: () => number
 }
 
@@ -63,7 +65,7 @@ export function createSettings(el: HTMLElement, deps: SettingsDeps) {
   let tab: SettingsTab = 'general'
   let edit: Edit | null = null
   let seen: SeenSources | null = null
-  let flash = { general: '', tracking: '' }
+  let flash = { general: '', tracking: '', keys: '' }
   let showAdvanced = false // tracking: `▸ advanced`, collapsed each time settings open
   let history: SessionOverview[] | null = null
   let historyMore = false
@@ -79,7 +81,7 @@ export function createSettings(el: HTMLElement, deps: SettingsDeps) {
     data = d
     tab = start
     edit = null
-    flash = { general: '', tracking: '' }
+    flash = { general: '', tracking: '', keys: '' }
     showAdvanced = false
     confirming = null
     history = null
@@ -209,66 +211,15 @@ export function createSettings(el: HTMLElement, deps: SettingsDeps) {
       (e) => say(`✗ ${String(e)}`, true),
     )
 
-    // peek key: ⌥⇧Space [change] [reset]
-    const peekCap = h('span', { class: 'peek-key' }, displayAccelerator(d.prefs.peek_shortcut))
-    async function setPeek(accel: string) {
-      try {
-        await setPrefs({ ...d.prefs, peek_shortcut: accel })
-        say(t('saved'))
-      } catch {
-        say(t('taken'), true) // backend keeps the old key
-      }
-      peekCap.textContent = displayAccelerator(d.prefs.peek_shortcut)
-    }
-    const record = tbtn(t('record'), { title: t('record_title') })
-    let stop: (() => void) | null = null
-    record.onclick = () => {
-      if (stop) return stop()
-      record.textContent = t('recording')
-      say(t('record_hint'))
-      const onKey = (e: KeyboardEvent) => {
-        if (!record.isConnected) return stop?.() // settings closed mid-recording
-        e.preventDefault()
-        e.stopImmediatePropagation() // the app's own shortcuts must not fire while recording
-        const r = recordShortcut(e)
-        if (r.kind === 'wait') return
-        if (r.kind === 'invalid') return say(r.reason, true)
-        stop?.()
-        if (r.kind === 'ok') void setPeek(r.accelerator)
-        else say('')
-      }
-      window.addEventListener('keydown', onKey, true)
-      stop = () => {
-        window.removeEventListener('keydown', onKey, true)
-        stop = null
-        record.textContent = t('record')
-      }
-    }
-    const reset = tbtn(t('reset'), {
-      kind: 'quiet',
-      title: t('reset_title', { k: displayAccelerator(DEFAULT_PEEK) }),
-      onclick: () => void setPeek(DEFAULT_PEEK),
-    })
-
     return h(
       'div',
       { class: 'set-body' },
-      h('div', { class: 'comment' }, t('grp_look')),
-      language,
-      h('div', { class: 'check-line' }, top),
-      h('div', { class: 'comment' }, t('grp_behaviour')),
-      h('div', { class: 'check-line' }, login, h('div', { class: 'hint' }, t('launch_at_login_hint'))),
-      h('div', { class: 'check-line' }, auto, autoHintEl),
-      h('div', { class: 'check-line' }, self, h('div', { class: 'hint' }, t('count_self_hint'))),
-      h('div', { class: 'comment' }, t('grp_peek')),
-      h('div', { class: 'set-line peek-line' }, peekCap, h('span', { class: 'grow' }), record, reset),
-      h('div', { class: 'peek-msg' }, msg),
-      // permissions: only when something is missing
+      // DESIGN §11.6: a missing permission is a to-do, so it comes first
       d.accessibility === false
         ? h(
             'div',
-            null,
-            h('div', { class: 'comment' }, t('permissions')),
+            { class: 'grp warn' },
+            groupHead(t('permissions'), t('gh_permissions')),
             h(
               'div',
               { class: 'set-line' },
@@ -279,14 +230,25 @@ export function createSettings(el: HTMLElement, deps: SettingsDeps) {
             ),
           )
         : '',
+      h('div', { class: 'grp' }, groupHead(t('grp_look'), t('gh_look')), language, h('div', { class: 'check-line' }, top)),
+      h(
+        'div',
+        { class: 'grp' },
+        groupHead(t('grp_behaviour'), t('gh_behaviour')),
+        h('div', { class: 'check-line' }, login, h('div', { class: 'hint' }, t('launch_at_login_hint'))),
+        h('div', { class: 'check-line' }, auto, autoHintEl),
+        h('div', { class: 'check-line' }, self, h('div', { class: 'hint' }, t('count_self_hint'))),
+      ),
+      h('div', { class: 'peek-msg' }, msg),
       updateGroup(d, setPrefs, say),
-      h('div', { class: 'quit' }, tbtn(t('quit'), { title: t('quit_title'), onclick: deps.quit })),
+      h('div', { class: 'quit grp' }, tbtn(t('quit'), { title: t('quit_title'), onclick: deps.quit })),
     )
   }
 
   // ── PLAN §24.5 updates ───────────────────────────────────
   function setUpdate(next: UpdateState) {
     update = next
+    deps.updateChanged(update)
     if (tab === 'general' && !edit) render()
   }
   async function checkNow() {
@@ -311,10 +273,10 @@ export function createSettings(el: HTMLElement, deps: SettingsDeps) {
     if (v.ready) deps.updateSeen()
     const checkBtn = tbtn(v.check.text, { title: t('check_updates_title'), onclick: () => void checkNow() })
     checkBtn.disabled = v.check.disabled
-    const weekly = check(
-      t('check_weekly'),
-      d.prefs.update_check_weekly,
-      async (on) => (await setPrefs({ ...d.prefs, update_check_weekly: on })).update_check_weekly,
+    const auto = check(
+      t('check_auto'),
+      d.prefs.update_check_auto,
+      async (on) => (await setPrefs({ ...d.prefs, update_check_auto: on })).update_check_auto,
       (e) => say(`✗ ${String(e)}`, true),
     )
     const resultEl = v.result ? h('div', { class: `upd-result${v.result.err ? ' err' : ''}`, title: v.result.title }, v.result.text) : ''
@@ -329,16 +291,15 @@ export function createSettings(el: HTMLElement, deps: SettingsDeps) {
         h('div', { class: 'set-line upd-line' }, h('span', { class: 'upd-ready' }, v.ready.text), h('span', { class: 'grow' }), install),
         resultEl, // an install failure reads right under its button
         url ? h('div', { class: 'upd-notes' }, tbtn(t('whats_new'), { kind: 'quiet', cls: 'text link', title: url, onclick: () => deps.openExternal(url) })) : '',
-        h('div', { class: 'hint upd-caveat' }, t('update_caveat')),
       )
     }
     return h(
       'div',
-      null,
-      h('div', { class: 'comment' }, t('grp_update')),
+      { class: 'grp' },
+      groupHead(t('grp_update'), t('gh_update')),
       h('div', { class: 'set-line upd-line' }, h('span', { class: 'dim' }, v.version), h('span', { class: 'grow' }), checkBtn),
       v.ready ? ready : resultEl,
-      h('div', { class: 'check-line upd-weekly' }, weekly),
+      h('div', { class: 'check-line upd-auto' }, auto),
     )
   }
 
@@ -494,8 +455,9 @@ export function createSettings(el: HTMLElement, deps: SettingsDeps) {
       h('div', { class: 'hist-list' }, ...list.map(rowEl)),
       historyMore ? h('div', { class: 'more' }, tbtn(t('hist_more'), { kind: 'quiet', cls: 'text', onclick: () => void loadHistory(list.length) })) : '',
       autoSaveGroup(d),
-      h('div', { class: 'comment' }, t('data')),
+      groupHead(t('data')),
       h('div', { class: 'path', title: d.info.data_path }, ...pathSegments(d.info.data_path)),
+      h('div', { class: 'reveal' }, tbtn(t('show_finder'), { kind: 'quiet', title: t('show_finder_title'), onclick: () => deps.reveal('data') })),
       h('div', { class: 'faint' }, `v${d.info.version}`),
     )
   }
@@ -589,7 +551,7 @@ export function createSettings(el: HTMLElement, deps: SettingsDeps) {
     return h(
       'div',
       null,
-      h('div', { class: 'comment' }, t('grp_autosave')),
+      groupHead(t('grp_autosave')),
       h('div', { class: 'check-line' }, toggle),
       h(
         'div',
@@ -598,7 +560,14 @@ export function createSettings(el: HTMLElement, deps: SettingsDeps) {
         h('span', { class: 'auto-path', title: v.folderTitle }, v.folder),
         change,
       ),
-      v.status ? h('div', { class: `auto-status${v.status.err ? ' err' : ''}`, title: v.status.title }, v.status.text) : '',
+      v.status
+        ? h(
+            'div',
+            { class: 'set-line auto-saved' },
+            h('div', { class: `auto-status${v.status.err ? ' err' : ''}`, title: v.status.title }, v.status.text),
+            v.status.err ? '' : tbtn(t('show_finder'), { kind: 'quiet', cls: 'reveal-sm', title: t('show_finder_title'), onclick: () => deps.reveal('export') }),
+          )
+        : '',
       autoMsg ? h('div', { class: 'auto-status err' }, autoMsg) : '',
     )
   }
@@ -705,15 +674,76 @@ export function createSettings(el: HTMLElement, deps: SettingsDeps) {
 
   // ── keys ─────────────────────────────────────────────────
   function keysTab(d: SettingsData): HTMLElement {
+    const msg = h('span', { class: 'msg' }, flash.keys)
+    const sayKeys = (text: string, err = false) => {
+      flash.keys = text
+      msg.textContent = text
+      msg.className = `msg${err ? ' err' : ''}`
+    }
+    const setPrefs = async (p: Prefs) => {
+      d.prefs = await deps.setPrefs(p)
+      return d.prefs
+    }
+    // peek key: ⌥⇧Space [change] [reset]
+    const peekCap = h('span', { class: 'peek-key' }, displayAccelerator(d.prefs.peek_shortcut))
+    async function setPeek(accel: string) {
+      try {
+        await setPrefs({ ...d.prefs, peek_shortcut: accel })
+        sayKeys(t('saved'))
+      } catch {
+        sayKeys(t('taken'), true) // backend keeps the old key
+      }
+      peekCap.textContent = displayAccelerator(d.prefs.peek_shortcut)
+    }
+    const record = tbtn(t('record'), { title: t('record_title') })
+    let stop: (() => void) | null = null
+    record.onclick = () => {
+      if (stop) return stop()
+      record.textContent = t('recording')
+      sayKeys(t('record_hint'))
+      const onKey = (e: KeyboardEvent) => {
+        if (!record.isConnected) return stop?.() // settings closed mid-recording
+        e.preventDefault()
+        e.stopImmediatePropagation() // the app's own shortcuts must not fire while recording
+        const r = recordShortcut(e)
+        if (r.kind === 'wait') return
+        if (r.kind === 'invalid') return sayKeys(r.reason, true)
+        stop?.()
+        if (r.kind === 'ok') void setPeek(r.accelerator)
+        else sayKeys('')
+      }
+      window.addEventListener('keydown', onKey, true)
+      stop = () => {
+        window.removeEventListener('keydown', onKey, true)
+        stop = null
+        record.textContent = t('record')
+      }
+    }
+    const reset = tbtn(t('reset'), {
+      kind: 'quiet',
+      title: t('reset_title', { k: displayAccelerator(DEFAULT_PEEK) }),
+      onclick: () => void setPeek(DEFAULT_PEEK),
+    })
+
+    const list = h(
+      'div',
+      { class: 'keys' },
+      ...keysList(displayAccelerator(d.prefs.peek_shortcut)).flatMap(([caps, desc]) => [
+        h('span', { class: 'caps' }, ...caps.split(' ').map((k) => h('kbd', null, k))),
+        h('span', { class: 'dim' }, desc),
+      ]),
+    )
     return h(
       'div',
       { class: 'set-body' },
-      h('div', { class: 'keys' },
-        ...keysList(displayAccelerator(d.prefs.peek_shortcut)).flatMap(([caps, desc]) => [
-          h('span', { class: 'caps' }, ...caps.split(' ').map((k) => h('kbd', null, k))),
-          h('span', { class: 'dim' }, desc),
-        ]),
+      h(
+        'div',
+        { class: 'grp' },
+        groupHead(t('grp_peek'), t('gh_peek')),
+        h('div', { class: 'set-line peek-line' }, peekCap, h('span', { class: 'grow' }), record, reset),
+        h('div', { class: 'peek-msg' }, msg),
       ),
+      h('div', { class: 'grp' }, groupHead(t('keys_title')), list),
     )
   }
 
@@ -725,12 +755,21 @@ export function createSettings(el: HTMLElement, deps: SettingsDeps) {
     isEditing: () => edit !== null,
     showTab: (next: SettingsTab) => ((tab = next), (edit = null), render()),
     reloadHistory: () => void loadHistory(0),
-    /** PLAN §24.5 backend `update` event (weekly check found a newer version). */
+    /** PLAN §25.2 backend `update` event (the automatic check found a newer version). */
     pushUpdate: (c: UpdateCheck, visible: boolean) => {
       update = nextUpdate(update, { type: 'checked', check: c })
+      deps.updateChanged(update)
       if (visible && data && tab === 'general' && !edit) render()
     },
+    /** The ribbon's [Update]: same path as General's [Install & restart]. */
+    install: () => void installNow(),
   }
+}
+
+/** DESIGN §11.6 group header: `# name` with an optional dim one-line hint; the LED-dot rule above
+ *  it comes from `.grp` (styles.css). */
+function groupHead(name: string, hint?: string): HTMLElement {
+  return h('div', { class: 'comment grp-head' }, h('span', { class: 'grp-name' }, name), hint ? h('span', { class: 'grp-hint' }, hint) : '')
 }
 
 /** Text tab / choice: selected bright + underlined, others dim (same language as range tabs). */

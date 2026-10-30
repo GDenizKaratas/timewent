@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>timewent</title>
+  <meta name="description" content="See where your time went. A tiny, local-first time tracker for macOS. No timers, no tasks, no labels.">
+  <meta name="theme-color" content="#1d2229">
+  <meta property="og:title" content="timewent">
+  <meta property="og:description" content="See where your time went. A tiny, local-first time tracker for macOS.">
+  <meta property="og:image" content="img/hero.png">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%230c0c0c'/%3E%3Ccircle cx='8' cy='8' r='3.5' fill='%235fd068'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="wrap">
+
+  <header class="top">
+    <a class="brand" href="#" aria-label="timewent"><span class="dot" aria-hidden="true"></span>timewent</a>
+    <div class="lang" role="group" aria-label="Language">
+      <button type="button" data-lang="en" aria-pressed="true">EN</button>
+      <span aria-hidden="true">·</span>
+      <button type="button" data-lang="tr" aria-pressed="false">TR</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <h1>timewent</h1>
+      <p class="tagline" data-i18n="tagline">See where your time went</p>
+      <p class="lede" data-i18n="lede">A tiny, local-first time tracker for macOS. No timers, no tasks, no labels. Work as usual, then look.</p>
+      <div class="tape" data-tape="aaaaaaaaaaaaaaaaxxxx_aaaappaaagaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaN" aria-hidden="true"></div>
+      <img class="shot shot-hero" src="img/hero.png" width="1600" height="814"
+           data-i18n-alt="alt_hero"
+           alt="timewent: a small pill showing what you're on now, and the panel showing where your time went">
+    </section>
+
+    <section class="card" id="install">
+      <h2 data-i18n="h_install">install</h2>
+      <ol class="steps">
+        <li><span data-i18n="step1">Open <b>Terminal</b>. (Press <kbd>⌘</kbd> <kbd>Space</kbd>, type <i>Terminal</i>, press <kbd>Enter</kbd>.)</span></li>
+        <li><div><span data-i18n="step2">Copy this line, paste it into Terminal and press <kbd>Enter</kbd>:</span>
+          <div class="cmd">
+            <code id="cmd-install">curl -fsSL https://raw.githubusercontent.com/GDenizKaratas/timewent/main/install.sh | sh</code>
+            <button class="tbtn" type="button" data-copy="cmd-install" data-i18n="copy">Copy</button>
+          </div></div></li>
+        <li><span data-i18n="step3">That's it. timewent goes into <b>Applications</b> and opens. No developer tools needed.</span></li>
+      </ol>
+      <p class="note" data-i18n="first_launch">First launch: press <b>▶</b> in the pill, then allow <b>Accessibility</b> when macOS asks. That's how timewent sees file and page names.</p>
+      <p class="note" data-i18n="req">Needs macOS 12 or later. Works on Apple Silicon and Intel Macs.</p>
+    </section>
+
+    <section class="card" id="what">
+      <h2 data-i18n="h_what">what it does</h2>
+      <div class="split">
+        <div>
+          <ul class="points">
+            <li>
+              <span class="meter" data-meter="10" data-now aria-hidden="true"></span>
+              <p><b data-i18n="p1_t">It tracks by itself.</b> <span data-i18n="p1">You never start a task. It sees which app, project, file or site is in front, and for how long.</span></p>
+            </li>
+            <li>
+              <span class="meter" data-meter="7" aria-hidden="true"></span>
+              <p><b data-i18n="p2_t">It understands context.</b> <span data-i18n="p2">Research in ChatGPT or docs between two coding blocks counts toward that project. A 2-second glance doesn't break your focus.</span></p>
+            </li>
+            <li>
+              <span class="meter" data-meter="4" aria-hidden="true"></span>
+              <p><b data-i18n="p3_t">It knows when you're away.</b> <span data-i18n="p3">Reading isn't away, and a video call isn't idle. Leave for 3 minutes and it counts as away from the moment you left.</span></p>
+            </li>
+            <li>
+              <span class="meter" data-meter="2" aria-hidden="true"></span>
+              <p><b data-i18n="p4_t">One key to look.</b> <span data-i18n="p4"><kbd>⌥⇧Space</kbd> peeks from anywhere; press it again to get back to work. Copy a session as JSON and ask any LLM what you did.</span></p>
+            </li>
+          </ul>
+          <p class="note" data-i18n="light">~6 MB app · ~0.4% CPU while tracking · 0% when stopped.</p>
+        </div>
+        <img class="shot shot-narrow" src="img/details.png" width="776" height="1052"
+             data-src-tr="img/tr-panel.png" data-i18n-alt="alt_panel"
+             alt="the panel: where your time went, away time, background music, and recent activity">
+      </div>
+    </section>
+
+    <section class="card" id="privacy">
+      <h2 data-i18n="h_privacy">privacy</h2>
+      <p data-i18n="priv_lead">Metadata only. timewent reads which app is in front, its window title, the browser tab's address, and how many seconds ago you last used the keyboard or mouse.</p>
+      <ul class="ledger">
+        <li><span class="x" aria-hidden="true">×</span><span data-i18n="never1">Never your keystrokes. There is no keyboard hook, so it cannot know what you typed.</span></li>
+        <li><span class="x" aria-hidden="true">×</span><span data-i18n="never2">Never screenshots, never the clipboard.</span></li>
+        <li><span class="x" aria-hidden="true">×</span><span data-i18n="never3">Never what's inside a page or a file.</span></li>
+        <li><span class="ok" aria-hidden="true">●</span><span data-i18n="only1">Your data stays on your Mac, in <code>~/Library/Application Support/dev.timewent.app/</code>.</span></li>
+        <li><span class="ok" aria-hidden="true">●</span><span data-i18n="only2">The only network request asks GitHub for the latest version. No account, no telemetry.</span></li>
+      </ul>
+      <p class="note" data-i18n="perms">macOS asks once for Accessibility (window titles) and Automation (browser addresses, music track names).</p>
+    </section>
+
+    <section class="card" id="updates">
+      <h2 data-i18n="h_updates">updates &amp; uninstall</h2>
+      <p data-i18n="upd1">timewent checks for a new version once a day. When there is one, a line appears at the bottom of the panel:</p>
+      <div class="ribbon" aria-hidden="true">
+        <span class="live" data-i18n="rib_ready">↑ 0.1.2 ready</span>
+        <span class="grow"></span>
+        <span class="tbtn" data-i18n="rib_update">Update</span>
+        <span class="tbtn" data-i18n="rib_later">Later</span>
+      </div>
+      <p data-i18n="upd2">One click and it updates. Nothing installs without you. You can turn the daily check off in Settings → General.</p>
+      <p data-i18n="uninst">To uninstall, quit timewent, then paste this into Terminal:</p>
+      <div class="cmd plain">
+        <code id="cmd-uninstall">rm -rf /Applications/timewent.app ~/Library/LaunchAgents/timewent.plist</code>
+        <button class="tbtn" type="button" data-copy="cmd-uninstall" data-i18n="copy">Copy</button>
+      </div>
+      <p class="dim" data-i18n="uninst_hist">To also delete your history:</p>
+      <div class="cmd plain">
+        <code id="cmd-history">rm -rf ~/Library/Application\ Support/dev.timewent.app</code>
+        <button class="tbtn" type="button" data-copy="cmd-history" data-i18n="copy">Copy</button>
+      </div>
+    </section>
+
+    <section class="card" id="zip">
+      <h2 data-i18n="h_zip">or download the .zip</h2>
+      <p data-i18n="zip_lead">Prefer not to use Terminal? Download the app yourself.</p>
+      <ol class="steps">
+        <li><span data-i18n="zip1">Download <a href="https://github.com/GDenizKaratas/timewent/releases/latest/download/timewent-macos-universal.zip">timewent-macos-universal.zip</a>.</span></li>
+        <li><span data-i18n="zip2">Open it and drag <b>timewent.app</b> into <b>Applications</b>.</span></li>
+        <li><span data-i18n="zip3">The first time, right-click <b>timewent.app</b> → <b>Open</b>, then <b>Open</b> again. The app is not notarized by Apple, so macOS asks once.</span></li>
+        <li><span data-i18n="zip4">If macOS still blocks it: <i>System Settings → Privacy &amp; Security</i>, scroll down, click <b>Open Anyway</b>.</span></li>
+      </ol>
+      <p style="margin-top:14px">
+        <a class="tbtn" href="https://github.com/GDenizKaratas/timewent/releases/latest/download/timewent-macos-universal.zip" data-i18n="zip_btn">Download .zip</a>
+      </p>
+    </section>
+  </main>
+
+  <footer>
+    <a href="https://github.com/GDenizKaratas/timewent">GitHub</a>
+    <span class="sep" aria-hidden="true">·</span>
+    <a href="https://github.com/GDenizKaratas/timewent/blob/main/LICENSE" data-i18n="license">MIT license</a>
+    <span class="sep" aria-hidden="true">·</span>
+    <span data-i18n="foot_req">macOS 12+</span>
+    <span class="sep" aria-hidden="true">·</span>
+    <span data-i18n="foot_local">stays on your Mac</span>
+  </footer>
+
+</div>
+<script src="site.js"></script>
+</body>
+</html>
