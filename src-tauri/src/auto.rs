@@ -40,15 +40,15 @@ pub struct AutoTrack {
     prev_ts: Option<i64>,
 }
 
-/// While the screen is off or locked (no samples, DESIGN §11.7): end the session at the
-/// moment it went off once it has been off for `split_after_s`. `None` = keep waiting.
-pub fn off_split(
-    off_since_ms: i64,
-    now_ms: i64,
-    session_start_ms: i64,
-    auto: AutoCfg,
-) -> Option<i64> {
-    (now_ms - off_since_ms >= i64::from(auto.split_after_s) * 1000)
+/// A screen off, locked or asleep this long ends the session, manual or auto (DESIGN §11.7).
+/// Shorter (a coffee, a quick lock) keeps it.
+pub const SCREEN_OFF_END_S: u32 = 300;
+
+/// While the screen is off, locked or the Mac sleeps (no samples, DESIGN §11.7): end the
+/// session at the moment it went off once it has been off for [`SCREEN_OFF_END_S`].
+/// `None` = keep waiting.
+pub fn off_split(off_since_ms: i64, now_ms: i64, session_start_ms: i64) -> Option<i64> {
+    (now_ms - off_since_ms >= i64::from(SCREEN_OFF_END_S) * 1000)
         .then_some(off_since_ms.max(session_start_ms))
 }
 
@@ -164,15 +164,12 @@ mod tests {
     }
 
     #[test]
-    fn a_screen_off_long_enough_splits_from_the_moment_it_went_off() {
+    fn five_minutes_of_screen_off_ends_the_session_where_it_went_off() {
         let off_at = START + 60_000;
-        assert_eq!(off_split(off_at, off_at + 1_799_999, START, AUTO), None);
+        assert_eq!(off_split(off_at, off_at + 299_999, START), None);
+        assert_eq!(off_split(off_at, off_at + 300_000, START), Some(off_at));
         assert_eq!(
-            off_split(off_at, off_at + 1_800_000, START, AUTO),
-            Some(off_at)
-        );
-        assert_eq!(
-            off_split(START - 5_000, START + 1_800_000, START, AUTO),
+            off_split(START - 5_000, START + 300_000, START),
             Some(START),
             "never before the session start"
         );

@@ -201,7 +201,7 @@ describe('mock prefs', () => {
   it('keeps the window on top by default and stores the toggle', async () => {
     const api = createMockBackend({ now: clock().now })
     expect(await api.get_prefs()).toEqual({
-      always_on_top: true, peek_shortcut: 'Alt+Shift+Space', auto_track: false, auto_split_after_s: 1800, language: 'system',
+      always_on_top: true, peek_shortcut: 'Alt+Shift+Space', auto_track: true, auto_split_after_s: 1800, language: 'system',
       launch_at_login: true, // DESIGN §11.8: on by default
       auto_export_dir: null, update_check_auto: true, // PLAN §25.2: on by default
     })
@@ -357,7 +357,7 @@ describe('mock DESIGN §7 / DESIGN §7.3 shapes', () => {
   })
 
   it('status.auto follows prefs.auto_track while tracking', async () => {
-    const api = createMockBackend({ now: clock().now })
+    const api = createMockBackend({ now: clock().now, auto: false })
     expect((await api.get_status()).auto).toBe(false)
     await api.set_prefs({ ...(await api.get_prefs()), auto_track: true })
     expect((await api.get_status()).auto).toBe(true)

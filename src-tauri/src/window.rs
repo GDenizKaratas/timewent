@@ -14,27 +14,28 @@ use crate::state::AppState;
 pub const PEEK_EVENT: &str = "peek";
 
 const MAIN: &str = "main";
-/// Below the menu bar, clear of the notch's shadow.
-const TOP_MARGIN: f64 = 10.0;
 
 fn main_window(app: &AppHandle) -> Option<WebviewWindow> {
     app.get_webview_window(MAIN)
 }
 
-/// Horizontally centered, just under the menu bar, on the screen the window is on.
-pub fn place_top_center(window: &WebviewWindow) -> tauri::Result<()> {
-    let Some(monitor) = window.current_monitor()?.or(window.primary_monitor()?) else {
+/// Top-right corner of the main screen (the one with the menu bar), just under the menu bar.
+pub fn place_top_right(window: &WebviewWindow) -> tauri::Result<()> {
+    let Some(monitor) = window.primary_monitor()?.or(window.current_monitor()?) else {
         return Ok(());
     };
     let scale = monitor.scale_factor();
-    let area = monitor.work_area();
-    let pos = area.position.to_logical::<f64>(scale);
-    let size = area.size.to_logical::<f64>(scale);
+    let pos = monitor.work_area().position.to_logical::<f64>(scale);
+    let size = monitor.work_area().size.to_logical::<f64>(scale);
     let width = window.outer_size()?.to_logical::<f64>(scale).width;
-    window.set_position(LogicalPosition::new(
-        pos.x + ((size.width - width) / 2.0).max(0.0),
-        pos.y + TOP_MARGIN,
-    ))
+    let area = crate::login::Area {
+        x: pos.x,
+        y: pos.y,
+        w: size.width,
+        h: size.height,
+    };
+    let p = crate::login::top_right(area, width);
+    window.set_position(LogicalPosition::new(p.x, p.y))
 }
 
 /// Puts `text` on the general pasteboard (main thread, as AppKit wants).

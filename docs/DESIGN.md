@@ -240,7 +240,7 @@ nobody: it counts toward in-use time but never becomes a row (see §8.5).
 | `support_window_s` | 600 | research window for attribution (§7.2) |
 | `attribute_projects` | true | turn project attribution off |
 | `count_self` | false | count time spent looking at timewent |
-| `auto_split_after_s` (pref) | 1800 | auto mode ends a session after this long away or with the screen off (min 300) |
+| `auto_split_after_s` (pref) | 1800 | auto mode ends a session after this long away (min 300) |
 
 Constraints: passive < away, transient < glance, and the gap threshold longer than one sample.
 Invalid configs are rejected with a message naming the setting.
@@ -480,16 +480,18 @@ arrive as a code (network, not writable, verify failed, no download, folder, unk
 ui words in its language.
 
 ### 11.7 Auto start
-Off by default. When on, a session starts on the first input after launch or after a split. A
-session ends when away reaches `auto_split_after_s` (at the last input), when the screen has been
-off or locked for `auto_split_after_s` (at the moment it went off), or when the Mac slept (at its
-last sample). A shorter screen-off does not split. Watching never splits a session. While waiting, timewent checks idle every 5 s instead
+In every mode, a session ends once the screen has been off, locked or the Mac asleep for 5 minutes,
+at the moment it went off (or fell asleep). A shorter screen-off, lock or sleep keeps the session.
+Auto mode is on by default (existing prefs keep their choice). When on, a session starts on the first input after launch or after a
+split, and also ends when away reaches `auto_split_after_s` (at the last input). Watching never
+splits a session. While waiting, timewent checks idle every 5 s instead
 of sampling. A manual stop pauses auto mode until a manual start, toggling it, or relaunch. The
 pill shows `Auto` next to the time.
 
 ### 11.8 Open at login
 On by default for the built app: a LaunchAgent starts timewent with `--login`, which shows the
-pill without focus or activation at its last position. It is registered once; afterwards only
+pill without focus or activation in the top-right corner of the main screen, under the menu bar.
+Any other launch puts it back where it was left (that corner if the screen is gone). It is registered once; afterwards only
 the toggle changes it, so a choice made in System Settings stands.
 
 ### 11.9 Languages

@@ -374,7 +374,7 @@ export function createMockBackend(
   let prefs: Prefs = {
     always_on_top: true,
     peek_shortcut: 'Alt+Shift+Space',
-    auto_track: opts.auto ?? false,
+    auto_track: opts.auto ?? true, // DESIGN §11.7: on by default
     launch_at_login: true, // DESIGN §11.8: registered as a login item on first launch
     auto_split_after_s: 1800,
     language: opts.language ?? 'system',

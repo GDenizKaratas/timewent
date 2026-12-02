@@ -183,9 +183,10 @@ fn setup(app: &mut App) -> error::Result<()> {
     state::register_peek(&handle, &peek_key);
     tray::build(&handle)?;
     if let Some(w) = app.get_webview_window("main") {
-        // Back where the user left it (if that screen is still there), else top-center.
-        if !window::restore_position(&w, app.state::<AppState>().saved_window_pos())? {
-            window::place_top_center(&w)?;
+        // Started with the Mac: the top-right corner. Otherwise back where the user left it
+        // (if that screen is still there), else that corner.
+        if at_login || !window::restore_position(&w, app.state::<AppState>().saved_window_pos())? {
+            window::place_top_right(&w)?;
         }
         #[cfg(target_os = "macos")]
         window::allow_over_fullscreen(&w)?;

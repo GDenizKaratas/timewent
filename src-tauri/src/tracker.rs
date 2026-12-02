@@ -125,8 +125,6 @@ struct Screen {
     locked: bool,
     /// When it last went off (display or lock), while it still is.
     off_since: Option<i64>,
-    /// The Mac slept while the screen was off: coming back is a sleep gap after all.
-    slept_while_off: bool,
 }
 
 impl Driver {
@@ -179,21 +177,22 @@ impl Driver {
                     // DESIGN §6.1: the hole is asleep, not "not tracked".
                     self.tracker.append_event(sleep_at, EventKind::Sleep);
                     self.tracker.append_event(now_ms, EventKind::Wake);
-                    if self.screen.off_since.is_some() {
-                        self.screen.slept_while_off = true;
-                    }
+                    // A short sleep keeps the session: the hole is explained, not a split.
+                    self.track.resume();
+                }
+                // Asleep counts as screen off, from whichever came first (DESIGN §11.7).
+                let off_from = self.screen.off_since.or(slept);
+                if let Some(end_ms) =
+                    off_from.and_then(|t| off_split(t, now_ms, meta.started_at_ms))
+                {
+                    self.close_session(&meta, end_ms);
+                    self.screen = Screen::default();
+                    return Some(0);
                 }
                 let input = (self.input)();
                 self.screen_changes(now_ms, input.display_off, input.locked);
-                if let Some(since) = self.screen.off_since {
+                if self.screen.off_since.is_some() {
                     // Recording paused: no sample, no frontmost/AX/URL work.
-                    if let Some(end_ms) =
-                        auto.and_then(|a| off_split(since, now_ms, meta.started_at_ms, a))
-                    {
-                        self.close_session(&meta, end_ms);
-                        self.screen = Screen::default();
-                        return Some(WAIT_MS);
-                    }
                     return Some(OFF_POLL_MS);
                 }
                 let sample = self.tracker.sample(now_ms);
@@ -266,12 +265,9 @@ impl Driver {
         match (was.off_since, off) {
             (None, true) => self.screen.off_since = Some(now_ms),
             (Some(_), false) => {
-                // Back: the hole is explained, unless the Mac slept in it (a split, as today).
-                if !was.slept_while_off {
-                    self.track.resume();
-                }
+                // Back within the grace period: the hole is explained (screen off).
+                self.track.resume();
                 self.screen.off_since = None;
-                self.screen.slept_while_off = false;
             }
             _ => {}
         }
@@ -692,9 +688,9 @@ mod tests {
         d.driver.step(T0);
         d.screen.store(OFF, Ordering::Release);
         d.driver.step(T0 + 1_000);
-        d.driver.step(T0 + 600_000);
+        d.driver.step(T0 + 240_000);
         d.screen.store(0, Ordering::Release);
-        assert_eq!(d.driver.step(T0 + 602_000), Some(1000));
+        assert_eq!(d.driver.step(T0 + 242_000), Some(1000));
         assert_eq!(sessions(&d).len(), 2, "the rig's and one auto session");
         assert!(lock(&d.open).is_some());
         assert!(lock(&d.ended).is_empty());
@@ -708,7 +704,8 @@ mod tests {
         d.driver.step(T0);
         d.screen.store(OFF | LOCKED, Ordering::Release);
         assert_eq!(d.driver.step(T0 + 1_000), Some(OFF_POLL_MS));
-        assert_eq!(d.driver.step(T0 + 1_801_000), Some(WAIT_MS));
+        assert_eq!(d.driver.step(T0 + 300_999), Some(OFF_POLL_MS));
+        assert_eq!(d.driver.step(T0 + 301_000), Some(0));
         assert!(lock(&d.open).is_none());
         let ended = lock(&d.ended).clone();
         assert_eq!(ended.len(), 1, "the export hook hears about it");
@@ -726,15 +723,76 @@ mod tests {
         d.driver.step_at(T0 + 1_000, Some(1_000));
         // Slept ten minutes, woke, screen back.
         d.screen.store(0, Ordering::Release);
-        assert_eq!(d.driver.step_at(T0 + 603_000, Some(3_000)), Some(1000));
+        assert_eq!(d.driver.step_at(T0 + 603_000, Some(3_000)), Some(0));
+        assert_eq!(d.driver.step_at(T0 + 603_000, Some(3_000)), Some(0));
         let s = sessions(&d);
         assert_eq!(s.len(), 3, "the rig's, the one that slept, the new one");
         assert_eq!(
             s[1].ended_at_ms,
             Some(T0 + 1_000),
-            "ends at its last sample + poll"
+            "ends where the screen went off"
         );
         assert_eq!(lock(&d.ended).len(), 1);
+    }
+
+    #[test]
+    fn manual_mode_ends_the_session_after_five_minutes_of_screen_off() {
+        let (mut d, id) = manual(script());
+        d.driver.step(T0);
+        d.screen.store(LOCKED, Ordering::Release);
+        assert_eq!(d.driver.step(T0 + 1_000), Some(OFF_POLL_MS));
+        assert_eq!(d.driver.step(T0 + 299_000), Some(OFF_POLL_MS));
+        assert_eq!(d.driver.step(T0 + 301_000), Some(0));
+        assert!(lock(&d.open).is_none());
+        assert_eq!(sessions(&d)[1].id, id);
+        assert_eq!(sessions(&d)[1].ended_at_ms, Some(T0 + 1_000));
+        assert_eq!(lock(&d.ended).len(), 1, "auto-export hears about it");
+        assert_eq!(
+            d.changes.load(Ordering::Acquire),
+            1,
+            "the ui hears about it"
+        );
+        assert_eq!(d.driver.step(T0 + 301_000), None, "manual: the loop ends");
+    }
+
+    #[test]
+    fn manual_mode_keeps_the_session_over_a_short_lock() {
+        let (mut d, _) = manual(script());
+        d.driver.step(T0);
+        d.screen.store(LOCKED, Ordering::Release);
+        d.driver.step(T0 + 1_000);
+        d.driver.step(T0 + 240_000);
+        d.screen.store(0, Ordering::Release);
+        assert_eq!(d.driver.step(T0 + 242_000), Some(1000));
+        assert!(lock(&d.open).is_some());
+        assert!(lock(&d.ended).is_empty());
+    }
+
+    #[test]
+    fn a_long_sleep_ends_a_manual_session_where_the_mac_fell_asleep() {
+        // Lid closed straight away: the tracker never saw the screen go off.
+        let (mut d, _) = manual(script());
+        d.driver.step_at(T0, Some(0));
+        d.driver.step_at(T0 + 1_000, Some(1_000));
+        assert_eq!(d.driver.step_at(T0 + 601_000, Some(2_000)), Some(0));
+        assert!(lock(&d.open).is_none());
+        assert_eq!(sessions(&d)[1].ended_at_ms, Some(T0 + 2_000));
+    }
+
+    #[test]
+    fn a_short_sleep_keeps_the_session_in_both_modes() {
+        let (mut d, _) = manual(script());
+        d.driver.step_at(T0, Some(0));
+        assert_eq!(d.driver.step_at(T0 + 121_000, Some(1_000)), Some(1000));
+        assert!(lock(&d.open).is_some());
+
+        let mut d = drive(script(), AUTO);
+        d.idle_ms.store(0, Ordering::Release);
+        d.driver.step_at(T0, Some(0));
+        d.driver.step_at(T0, Some(0));
+        assert_eq!(d.driver.step_at(T0 + 121_000, Some(1_000)), Some(1000));
+        assert!(lock(&d.open).is_some(), "two minutes asleep is no split");
+        assert!(lock(&d.ended).is_empty());
     }
 
     const AUTO: Option<AutoCfg> = Some(AutoCfg {

@@ -52,8 +52,9 @@ how long you stayed focused, and when you walked away.
 
 ## Why it feels effortless
 
-- **You never start a task.** timewent opens with your Mac. Turn on *Auto start* and it begins on
-  your first keystroke.
+- **You never start a task.** timewent opens with your Mac, in the top-right corner, and begins on
+  your first keystroke. Close the lid or leave the screen off for 5 minutes and the session ends
+  there, so nothing runs on while you are gone.
 - **Your keys, your hands.** One global key to look and the same key to get back to work. Your
   cursor lands back where you were.
 - **It understands context.** Research in ChatGPT or docs *between* two coding blocks counts toward
@@ -135,7 +136,7 @@ the story in blocks, and short visits summarised instead of listed. Paste it in 
 | video playing or on a call | **watching** / **in a call**, counted as in use |
 | switch for under 3s | folded into what you were doing |
 | Spotlight, Dock, timewent itself | never an activity |
-| screen off or locked | **screen off**: recording pauses |
+| screen off or locked | **screen off**: recording pauses; after 5 min the session ends |
 | Mac asleep | **asleep**, not counted |
 
 Raw samples are never modified. Every view is recomputed from them, so changing a threshold
@@ -188,7 +189,7 @@ Accessibility*). Run `sh scripts/make-cert.sh` once: it makes a free self-signed
 - ✅ Stop = receipt, history (open / download / delete), any date range
 - ✅ Auto-save every session as JSON to your folder
 - ✅ One-line install, in-app updates
-- ✅ Auto start, open at login
+- ✅ Auto start (on by default), open at login, screen off ends the session
 - ✅ Compact, LLM-ready JSON report: copy or download
 - ✅ English and Türkçe
 

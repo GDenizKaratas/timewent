@@ -66,7 +66,7 @@ impl Default for Prefs {
         Self {
             always_on_top: true,
             peek_shortcut: DEFAULT_PEEK.to_string(),
-            auto_track: false,
+            auto_track: true,
             auto_split_after_s: 1800,
             language: LanguagePref::System,
             launch_at_login: true,
@@ -100,7 +100,7 @@ mod tests {
             serde_json::to_value(Prefs::default()).expect("json"),
             serde_json::json!({
                 "always_on_top": true, "peek_shortcut": "Alt+Shift+Space",
-                                "auto_track": false, "auto_split_after_s": 1800, "language": "system",
+                                "auto_track": true, "auto_split_after_s": 1800, "language": "system",
                 "launch_at_login": true, "auto_export_dir": null, "update_check_auto": true
             })
         );
@@ -159,9 +159,12 @@ mod tests {
     }
 
     #[test]
-    fn auto_is_off_by_default_and_validated() {
-        let p = Prefs::default();
-        assert_eq!(p.auto(), None);
+    fn auto_is_on_by_default_and_validated() {
+        let off = Prefs {
+            auto_track: false,
+            ..Prefs::default()
+        };
+        assert_eq!(off.auto(), None);
         let on = Prefs {
             auto_track: true,
             ..Prefs::default()

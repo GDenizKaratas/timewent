@@ -47,6 +47,18 @@ pub struct Area {
     pub h: f64,
 }
 
+/// Gap between the pill and the screen's edges (below the menu bar, clear of the notch's shadow).
+pub const EDGE_MARGIN: f64 = 10.0;
+
+/// The top-right corner of a screen's work area, just under the menu bar: where the pill
+/// appears when the Mac starts, and where it goes when no saved position fits.
+pub fn top_right(area: Area, width: f64) -> WindowPos {
+    WindowPos {
+        x: (area.x + area.w - width - EDGE_MARGIN).max(area.x),
+        y: area.y + EDGE_MARGIN,
+    }
+}
+
 /// The saved position, if the pill would still be on a screen there (a monitor may be gone).
 pub fn restore(saved: Option<WindowPos>, areas: &[Area], width: f64) -> Option<WindowPos> {
     let p = saved?;
@@ -92,6 +104,18 @@ mod tests {
         w: 1512.0,
         h: 906.0,
     };
+
+    #[test]
+    fn the_corner_is_top_right_under_the_menu_bar() {
+        assert_eq!(top_right(MAIN, 340.0), WindowPos { x: 1162.0, y: 48.0 });
+        let narrow = Area {
+            x: 100.0,
+            y: 0.0,
+            w: 200.0,
+            h: 600.0,
+        };
+        assert_eq!(top_right(narrow, 340.0).x, 100.0, "never off the left edge");
+    }
 
     #[test]
     fn a_saved_position_on_a_screen_is_reused() {
